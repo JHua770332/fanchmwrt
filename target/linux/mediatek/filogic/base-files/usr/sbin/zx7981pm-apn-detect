@@ -1,0 +1,96 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# ZX7981PM 5G 模组 APN 自动识别
+#
+# 通过 uqmi 读取 SIM 卡的 MCC/MNC (运营商识别码), 自动匹配国内
+# 三大运营商的 APN, 并回填到 network.wwan.apn。
+#
+# 运营商 APN 表:
+#   中国移动 (MCC 460, MNC 00/02/07/08) -> cmnet
+#   中国联通 (MCC 460, MNC 01/06/09)    -> 3gnet
+#   中国电信 (MCC 460, MNC 03/05/11)    -> ctnet
+#
+# 用法: zx7981pm-apn-detect [--apply]
+
+. /lib/functions.sh
+
+DEVICE="${DEVICE:-/dev/cdc-wdm0}"
+
+# 用 uqmi 读取 SIM 的运营商识别码 (mcc/mnc)
+get_mcc_mnc() {
+	local out mcc mnc
+	out="$(uqmi -s -d "$DEVICE" -t 3000 --get-serving-system 2>/dev/null)"
+	# serving system 里含 mcc/mnc; 若未注册则尝试 --get-plmn
+	[ -z "$out" ] && out="$(uqmi -s -d "$DEVICE" -t 3000 --get-plmn 2>/dev/null)"
+
+	mcc="$(echo "$out" | jsonfilter -e '@.serving_system.mcc' 2>/dev/null)"
+	mnc="$(echo "$out" | jsonfilter -e '@.serving_system.mnc' 2>/dev/null)"
+
+	# 备选: 从 home_network 字段取
+	[ -z "$mcc" ] && mcc="$(echo "$out" | jsonfilter -e '@.mcc' 2>/dev/null)"
+	[ -z "$mnc" ] && mnc="$(echo "$out" | jsonfilter -e '@.mnc' 2>/dev/null)"
+
+	echo "$mcc $mnc"
+}
+
+# 根据 mcc/mnc 匹配 APN
+match_apn() {
+	local mcc="$1" mnc="$2"
+	local apn=""
+
+	# 仅处理中国大陆 (MCC 460)
+	[ "$mcc" = "460" ] || {
+		# 非大陆运营商, 返回空 (让模组用内置默认 APN)
+		return 0
+	}
+
+	case "$mnc" in
+		00|02|07|08) apn="cmnet" ;;   # 中国移动
+		01|06|09)    apn="3gnet" ;;   # 中国联通
+		03|05|11)    apn="ctnet" ;;   # 中国电信
+		*)           apn="" ;;        # 虚拟运营商/未知, 留空
+	esac
+
+	echo "$apn"
+}
+
+detect() {
+	local mcc mnc apn
+	set -- $(get_mcc_mnc)
+	mcc="$1"; mnc="$2"
+
+	if [ -z "$mcc" -o -z "$mnc" ]; then
+		logger -t zx7981pm "APN detect: cannot read MCC/MNC (modem not ready), keep apn empty (use modem default)"
+		return 0
+	fi
+
+	apn="$(match_apn "$mcc" "$mnc")"
+
+	if [ -n "$apn" ]; then
+		logger -t zx7981pm "APN detect: MCC=$mcc MNC=$mnc -> apn=$apn"
+		echo "$apn"
+	else
+		logger -t zx7981pm "APN detect: MCC=$mcc MNC=$mnc not in CN table, keep apn empty"
+	fi
+
+	return 0
+}
+
+apply() {
+	local apn
+	apn="$(detect)"
+	[ -n "$apn" ] && {
+		uci set network.wwan.apn="$apn"
+		uci commit network
+		logger -t zx7981pm "APN applied: $apn; restart network to take effect"
+		/etc/init.d/network restart >/dev/null 2>&1 &
+	}
+}
+
+case "$1" in
+	--apply) apply ;;
+	*)       detect ;;
+esac
+
+exit 0

@@ -1,0 +1,96 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# ZX7981PM 固件分区 / 启动布局检查工具
+#
+# 布局 (对齐原厂 SDK mt7981b-ZX7981PM.dts, 128MB SPI-NAND, NMBM):
+#   BL2         0x0000000  1MB
+#   u-boot-env  0x0100000  512KB
+#   Factory     0x0180000  2MB   (MAC + WiFi eeprom, 只读)
+#   FIP         0x0380000  2MB
+#   ubi         0x0580000  约113MB (0x70A0000)  根文件系统/固件
+#   wtinfo      0x07620000 384KB
+#   nvram       0x07680000 384KB
+#
+# "不死 Uboot" (自定义多布局 U-Boot) 通过 mtd-layout 支持三种布局:
+#   factory0 单分区 ubi(64M) / factory1 双分区 ubi+ubi2 / single 全量 ubi
+# 当前参考固件采用 single 布局: 单一 113MB ubi, 由 mtkupgrade 升级。
+# 本工具用于查看分区状态与辅助 U-Boot 下的升级操作。
+
+. /lib/functions.sh
+
+usage() {
+	echo "用法: $(basename $0) <command>"
+	echo "命令:"
+	echo "  status     显示分区布局与 NAND 信息"
+	echo "  mtd        仅列出 mtd 分区表"
+	echo "  upgrade    提示 U-Boot 下升级固件的方法"
+	echo "  help       显示本帮助"
+}
+
+show_mtd() {
+	if [ -r /proc/mtd ]; then
+		cat /proc/mtd
+	else
+		echo "(无法读取 /proc/mtd)"
+	fi
+}
+
+show_status() {
+	echo "=== ZX7981PM 分区布局 ==="
+	show_mtd
+
+	echo ""
+	echo "=== NAND 信息 ==="
+	if [ -d /sys/class/mtd ]; then
+		for m in /sys/class/mtd/mtd*; do
+			[ -e "$m/name" ] || continue
+			local name="$(cat "$m/name")"
+			local size="$(cat "$m/size" 2>/dev/null)"
+			local esize="$(cat "$m/erasesize" 2>/dev/null)"
+			echo "  $name : size=$size erasesize=$esize"
+		done
+	fi
+
+	echo ""
+	echo "说明: 单一 ubi 分区 (single 布局), 固件通过 factory.bin / sysupgrade.bin 升级。"
+}
+
+show_upgrade_hint() {
+	echo "ZX7981PM (不死 Uboot) 固件升级方法:"
+	echo ""
+	echo "  方式一 (U-Boot 网页/串口):"
+	echo "    断电按住 reset 上电, 进入不死 Uboot 的网页恢复界面"
+	echo "    (默认 http://192.168.1.1), 上传 factory.bin 刷写。"
+	echo ""
+	echo "  方式二 (串口 115200 进入 U-Boot 控制台):"
+	echo "    mtkupgrade    # 查看升级相关命令"
+	echo "    mtkupgrade fw # 通过 TFTP/网络升级固件"
+	echo ""
+	echo "  方式三 (OpenWrt 系统内):"
+	echo "    sysupgrade -n /tmp/sysupgrade.bin"
+	echo ""
+	echo "注意: 请优先使用 factory.bin (append-ubi) 适配不死 Uboot 的刷写方式,"
+	echo "      sysupgrade.bin 用于已在 OpenWrt 系统内的升级。"
+}
+
+case "$1" in
+	status)
+		show_status
+		;;
+	mtd)
+		show_mtd
+		;;
+	upgrade)
+		show_upgrade_hint
+		;;
+	help|--help|-h|"")
+		usage
+		;;
+	*)
+		usage
+		exit 1
+		;;
+esac
+
+exit 0

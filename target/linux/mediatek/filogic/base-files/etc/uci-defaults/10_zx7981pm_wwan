@@ -1,0 +1,53 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# ZX7981PM 5G 模组拨号默认配置 (APN 自动识别)
+#
+# 模组: Quectel X62 (USB VID 0x2C7C PID 0x0801/0x0122)
+# 驱动: option (ttyUSB*) + qmi_wwan (wwan0), 拨号 proto=qmi (uqmi)
+#
+# APN 自动识别策略:
+#   1. 默认 apn 留空, 让模组用自身内置的默认 APN (Quectel 预置三大运营商 profile)
+#   2. 提供 /usr/sbin/zx7981pm-apn-detect 脚本, 通过 uqmi 读 SIM 的
+#      MCC/MNC 自动匹配国内三大运营商 APN, 并回填到 network.wwan.apn
+
+. /lib/functions/uci-defaults.sh
+
+board=$(board_name)
+
+[ "$board" = "zhixin,zx7981pm" ] || exit 0
+
+# 创建 wwan 拨号接口 (proto=qmi, apn 留空由模组自动判断/脚本回填)
+uci -q batch <<-EOF
+	delete network.wwan
+	set network.wwan=interface
+	set network.wwan.proto='qmi'
+	set network.wwan.device='/dev/cdc-wdm0'
+	set network.wwan.apn=''
+	set network.wwan.auth='none'
+	set network.wwan.username=''
+	set network.wwan.password=''
+	set network.wwan.pdptype='ipv4v6'
+	set network.wwan.metric='10'
+	set network.wwan.auto='0'
+EOF
+
+# 将 wwan 加入 WAN 防火墙区域
+uci -q batch <<-EOF
+	delete firewall.wwan
+	set firewall.wwan=zone
+	set firewall.wwan.name='wwan'
+	set firewall.wwan.network='wwan'
+	set firewall.wwan.input='REJECT'
+	set firewall.wwan.output='ACCEPT'
+	set firewall.wwan.forward='REJECT'
+	set firewall.wwan.masq='1'
+	set firewall.wwan.mtu_fix='1'
+EOF
+
+uci commit network
+uci commit firewall
+
+logger -t zx7981pm "5G qmi interface created; APN auto-detect via /usr/sbin/zx7981pm-apn-detect"
+
+exit 0

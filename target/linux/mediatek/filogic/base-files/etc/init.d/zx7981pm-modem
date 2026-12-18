@@ -1,0 +1,60 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# ZX7981PM 5G 模组上电时序控制
+#
+# 硬件 (对齐原厂 SDK mt7981b-ZX7981PM.dts, 均为 ACTIVE_LOW):
+#   5gpower   GPIO25  5G 模组电源  (输出 0 = 供电, 1 = 断电)
+#   5gpwrkey  GPIO2   5G 模组开机键
+#   5gsim     GPIO15  SIM 卡切换
+#   fan       GPIO5   散热风扇      (输出 0 = 停转, 1 = 全速)
+#
+# 模组: Quectel X62 (USB VID 0x2C7C PID 0x0801/0x0122)
+#       驱动: option (ttyUSB*) + qmi_wwan (wwan0)
+
+START=90
+STOP=10
+
+USE_PROCD=1
+
+# 导出 GPIO (依赖 DTS 的 gpio-export 已生效, 这里仅做兜底)
+export_gpio() {
+	for g in 25 2 15 5; do
+		[ -d "/sys/class/gpio/gpio$g" ] || \
+			echo $g > /sys/class/gpio/export 2>/dev/null
+	done
+}
+
+modem_power_on() {
+	# 注意: 5gpower 为 ACTIVE_LOW, 输出 0 才是给模组供电
+	echo 0 > /sys/class/gpio/5gpower/value 2>/dev/null
+	sleep 1
+
+	# 开机键脉冲 (ACTIVE_LOW)
+	echo 0 > /sys/class/gpio/5gpwrkey/value 2>/dev/null
+	sleep 1
+	echo 1 > /sys/class/gpio/5gpwrkey/value 2>/dev/null
+
+	logger -t zx7981pm-modem "5G modem power-on sequence done (5gpower=0)"
+
+	# 模组上电后, 延迟等待 SIM 就绪 + 网络注册, 再自动识别 APN
+	( sleep 20 && /usr/sbin/zx7981pm-apn-detect --apply ) &
+}
+
+modem_power_off() {
+	# ACTIVE_LOW: 输出 1 = 断电
+	echo 1 > /sys/class/gpio/5gpower/value 2>/dev/null
+	logger -t zx7981pm-modem "5G modem powered off (5gpower=1)"
+}
+
+start_service() {
+	[ "$(board_name)" = "zhixin,zx7981pm" ] || return 0
+
+	export_gpio
+	modem_power_on
+}
+
+stop_service() {
+	[ "$(board_name)" = "zhixin,zx7981pm" ] || return 0
+	modem_power_off
+}

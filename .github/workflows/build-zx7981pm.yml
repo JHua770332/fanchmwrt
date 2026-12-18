@@ -11,7 +11,7 @@ on:
       - '.github/workflows/build-zx7981pm.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -93,3 +93,35 @@ jobs:
           name: zx7981pm-firmware
           path: artifacts/
           retention-days: 14
+
+      - name: Publish release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: ZX7981PM 固件 v1.0.0
+          draft: false
+          prerelease: false
+          files: |
+            artifacts/*factory.bin
+            artifacts/*sysupgrade.bin
+            artifacts/sha256sums.txt
+          body: |
+            ## 启明智显 ZX7981PM 固件 (FanchmWrt)
+
+            适配 MediaTek MT7981B 5G CPE 路由器, 基于 FanchmWrt (OpenWrt)。
+
+            ### 硬件规格
+            - SoC: MT7981B (双核 A53 1.3GHz)
+            - 内存: 512MB DDR3
+            - 闪存: 128MB SPI-NAND (NMBM)
+            - 网络: 1x 2.5G WAN + 2x 千兆 LAN (MT7531)
+            - 5G 模组: Quectel X62
+
+            ### 刷机说明
+            1. **factory.bin** — 用于不死 Uboot 网页刷机 (http://192.168.1.1)
+            2. **sysupgrade.bin** — 用于 OpenWrt 系统内升级
+            3. 5G 拨号 APN 自动识别 (移动/联通/电信)
+
+            > 仅刷 ubi 分区, 不触碰 BL2/FIP (不死 Uboot 安全)
+

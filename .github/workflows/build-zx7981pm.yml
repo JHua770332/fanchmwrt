@@ -102,16 +102,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # artifact 下载需要登录, 把失败日志推到 build-logs 分支, 便于匿名查看
+          # 1) 全部错误行摘要  2) 末尾 400KB  3) 全量日志 gzip
+          grep -n -iE "error:|Error [0-9]|FAILED|fatal error|undefined reference|No rule to make|No such file|make\[[0-9]+\]: \*\*\*" build.log \
+            > build_errors.txt 2>/dev/null || true
+          echo "=== 错误行数: $(wc -l < build_errors.txt) ==="
           tail -c 400000 build.log > build_tail.log 2>/dev/null || true
-          mkdir -p /tmp/logrepo && cd /tmp/logrepo
+          gzip -c build.log > build.log.gz 2>/dev/null || true
+          ls -la build_errors.txt build_tail.log build.log.gz 2>/dev/null || true
+          rm -rf /tmp/logrepo && mkdir -p /tmp/logrepo && cd /tmp/logrepo
           git init -q
-          cp "$GITHUB_WORKSPACE/build_tail.log" .
+          cp "$GITHUB_WORKSPACE/build_errors.txt" "$GITHUB_WORKSPACE/build_tail.log" "$GITHUB_WORKSPACE/build.log.gz" . 2>/dev/null || true
           git config user.email "ci@github.local"
           git config user.name "CI"
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git add -A
           git commit -qm "ci: build log for ${GITHUB_SHA}"
-          git push -f origin HEAD:build-logs && echo "build log 已推送到 build-logs 分支"
+          git push -f origin HEAD:build-logs && echo "build log 已推送到 build-logs 分支" || echo "push build-logs 失败"
 
       - name: Collect artifacts
         if: always()

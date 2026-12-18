@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# ZX7981PM + QModem 适配: 让 QModem 启动时自动扫描 USB 5G 模组
+#
+# ZX7981PM 只有 USB 总线 (无 PCIe 5G 模组):
+#   - 启用 QModem 的 USB 自动扫描 (默认只做 preset, 不主动 scan)
+#   - 关闭 PCIe 扫描, 省启动时间
+#   - 等 5G 模组上电+开机完成 (~10s) 后再扫描
+# 旧的手工 network.wwan (auto=0) 保留, 不影响 QModem 生成的拨号接口。
+
+. /lib/functions/uci-defaults.sh
+
+board=$(board_name)
+[ "$board" = "zhixin,zx7981pm" ] || exit 0
+
+uci -q set qmodem.main.enable_usb_scan='1'
+uci -q set qmodem.main.enable_pcie_scan='0'
+uci -q set qmodem.main.try_preset_pcie='0'
+uci -q set qmodem.main.start_delay='10'
+uci -q commit qmodem
+
+exit 0

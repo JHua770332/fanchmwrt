@@ -41,6 +41,15 @@ jobs:
       - name: Update and install feeds
         run: |
           ./scripts/feeds update -a
+          # QModem 的 ndisc6 包锁在 1.0.2, 上游 remlab.net 已删除该 tarball (HTTP 410)
+          # 升到 1.0.8 (仍可用) 并更新 MD5, 避免 qmodem 编译时下载失败
+          NDISC=feeds/qmodem/application/ndisc6/Makefile
+          if [ -f "$NDISC" ]; then
+            sed -i 's/^PKG_VERSION:=1\.0\.2/PKG_VERSION:=1.0.8/' "$NDISC"
+            sed -i 's/^PKG_MD5SUM:=.*/PKG_MD5SUM:=335a810a0180d36a1e2a5a81c425e2d6/' "$NDISC"
+            echo "=== ndisc6 补丁后 ==="
+            grep -E "PKG_VERSION|PKG_MD5SUM" "$NDISC"
+          fi
           ./scripts/feeds install -a
 
       - name: Configure target

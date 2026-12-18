@@ -8,6 +8,7 @@ on:
       - 'target/linux/mediatek/image/filogic.mk'
       - 'target/linux/mediatek/patches-6.12/970-usb-serial-option-add-5g-modem-ids.patch'
       - 'target/linux/mediatek/filogic/base-files/**'
+      - '.github/workflows/build-zx7981pm.yml'
 
 permissions:
   contents: read
@@ -31,6 +32,11 @@ jobs:
             libelf-dev ecj fastjar java-propose-classpath swig \
             python3-dev libxml-parser-perl rename patch
 
+      - name: Check disk space
+        run: |
+          df -h /
+          free -h
+
       - name: Update and install feeds
         run: |
           ./scripts/feeds update -a
@@ -38,7 +44,6 @@ jobs:
 
       - name: Configure target
         run: |
-          # 生成最小配置：mediatek / filogic / zhixin_zx7981pm
           cat > .config <<'EOF'
           CONFIG_TARGET_mediatek=y
           CONFIG_TARGET_mediatek_filogic=y
@@ -46,23 +51,43 @@ jobs:
           CONFIG_TARGET_PER_DEVICE_ROOTFS=y
           EOF
           make defconfig
+          echo "=== 确认设备已选中 ==="
+          grep -E "CONFIG_TARGET_mediatek_filogic_DEVICE" .config
 
       - name: Build firmware
+        id: build
         run: |
-          make -j$(nproc) V=s
+          # 输出重定向到 build.log, 失败时下一步会提取
+          make -j$(nproc) V=sc 2>&1 | tee build.log
+          echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Dump build log on failure
+        if: failure() || steps.build.outputs.exit_code != '0'
+        run: |
+          echo "=== 搜索错误关键字 ==="
+          grep -iE "error:|Error [0-9]|No space|Killed|virtual memory|fatal error|make\[[0-9]+\].*Error" build.log | tail -40 || true
+          {
+            echo "## 编译失败日志摘要"
+            echo '```'
+            grep -iE "error:|Error [0-9]|No space|Killed|virtual memory|fatal error|make\[[0-9]+\].*Error" build.log | tail -50 || echo "(未匹配到错误关键字)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Collect artifacts
+        if: always()
         run: |
           mkdir -p artifacts
           cp bin/targets/mediatek/filogic/*zx7981pm*factory.bin artifacts/ 2>/dev/null || true
           cp bin/targets/mediatek/filogic/*zx7981pm*sysupgrade.bin artifacts/ 2>/dev/null || true
           cp bin/targets/mediatek/filogic/*zx7981pm*preloader.bin artifacts/ 2>/dev/null || true
           cp bin/targets/mediatek/filogic/*zx7981pm*bl31-uboot.fip artifacts/ 2>/dev/null || true
-          # 生成 sha256 校验
+          cp build.log artifacts/ 2>/dev/null || true
           ( cd artifacts && sha256sum * > sha256sums.txt 2>/dev/null || true )
+          echo "=== 产物清单 ==="
           ls -la artifacts/
 
       - name: Upload firmware artifacts
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: zx7981pm-firmware

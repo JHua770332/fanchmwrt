@@ -3958,7 +3958,12 @@ define Device/zhixin_zx7981pm
   DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware kmod-usb3 \
 	kmod-usb-serial-option kmod-usb-serial-wwan kmod-usb-serial \
 	kmod-usb-net-qmi-wwan kmod-usb-wdm kmod-usb-net \
-	uqmi wwan jsonfilter
+	uqmi wwan jsonfilter \
+	luci-app-qmodem luci-app-qmodem-sms luci-app-qmodem-ttl \
+	qmodem tom_modem ubus-at-daemon sms-tool_q quectel-CM-5G-M \
+	kmod-qmi_wwan_q kmod-qmi_wwan_f kmod-qmi_wwan_s \
+	kmod-usb-acm kmod-usb-net-cdc-ether kmod-usb-net-cdc-mbim \
+	kmod-usb-net-cdc-ncm kmod-usb-net-rndis kmod-usb-net-huawei-cdc-ncm
   UBINIZE_OPTS := -E 5
   BLOCKSIZE := 128k
   PAGESIZE := 2048

@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - 'feeds.conf.default'
       - 'target/linux/mediatek/dts/mt7981b-zx7981pm.dts'
       - 'target/linux/mediatek/image/filogic.mk'
       - 'target/linux/mediatek/patches-6.12/970-usb-serial-option-add-5g-modem-ids.patch'

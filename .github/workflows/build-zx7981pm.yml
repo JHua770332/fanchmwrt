@@ -59,20 +59,28 @@ jobs:
         id: build
         run: |
           # 输出重定向到 build.log, 失败时下一步会提取
+          set -o pipefail
           make -j$(nproc) V=sc 2>&1 | tee build.log
-          echo "exit_code=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          rc=$?
+          echo "exit_code=${rc}" >> "$GITHUB_OUTPUT"
+          if [ "$rc" != "0" ]; then
+            echo "BUILD FAILED with exit code $rc"
+            exit 1
+          fi
 
       - name: Dump build log on failure
         if: failure() || steps.build.outputs.exit_code != '0'
         run: |
           echo "=== 搜索错误关键字 ==="
-          grep -iE "error:|Error [0-9]|No space|Killed|virtual memory|fatal error|make\[[0-9]+\].*Error" build.log | tail -40 || true
+          grep -iE "error:|Error [0-9]|No space|Killed|virtual memory|fatal error|make\[[0-9]+\].*Error|undefined reference|cannot find|No rule to make" build.log | tail -60 || true
           {
             echo "## 编译失败日志摘要"
             echo '```'
-            grep -iE "error:|Error [0-9]|No space|Killed|virtual memory|fatal error|make\[[0-9]+\].*Error" build.log | tail -50 || echo "(未匹配到错误关键字)"
+            grep -iE "error:|Error [0-9]|No space|Killed|virtual memory|fatal error|make\[[0-9]+\].*Error|undefined reference|cannot find|No rule to make" build.log | tail -80 || echo "(未匹配到错误关键字)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "=== 最后 60 行 ==="
+          tail -60 build.log || true
 
       - name: Collect artifacts
         if: always()

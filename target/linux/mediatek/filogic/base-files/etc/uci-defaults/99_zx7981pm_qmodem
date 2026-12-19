@@ -27,4 +27,16 @@ if [ "$(uci -q get system.5gpower.gpio_pin)" = "5gpower" ]; then
 	uci -q commit system
 fi
 
+# 旧固件 overlay 上 /etc/rc.d 里可能残留 zx7981pm-modem 的 whiteout / 损坏符号链接,
+# 导致 /etc/init.d/zx7981pm-modem enable 失败 (Stale file handle / File exists),
+# 开机不会执行 S95zx7981pm-modem。这里清掉 upper 里的残留并确保启动链接存在。
+rm -f /overlay/upper/etc/rc.d/S95zx7981pm-modem \
+      /overlay/upper/etc/rc.d/K10zx7981pm-modem 2>/dev/null
+/etc/init.d/zx7981pm-modem enable >/dev/null 2>&1 || {
+	[ -L /etc/rc.d/S95zx7981pm-modem ] || \
+		ln -sf ../init.d/zx7981pm-modem /overlay/upper/etc/rc.d/S95zx7981pm-modem 2>/dev/null
+	[ -L /etc/rc.d/K10zx7981pm-modem ] || \
+		ln -sf ../init.d/zx7981pm-modem /overlay/upper/etc/rc.d/K10zx7981pm-modem 2>/dev/null
+}
+
 exit 0

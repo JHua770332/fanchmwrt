@@ -18,7 +18,18 @@
 			</span>
 			<ul class="breadcrumb pull-right" id="modemenu" style="display:none"></ul>
 		</footer>
-		<script>L.require('menu-fanchmwrt')</script>
+		<script>
+		(function() {
+			/* 主题菜单脚本带独立版本号, 避免浏览器缓存旧版 menu-fanchmwrt.js 导致菜单不更新 */
+			var rv = L.env.resource_version;
+			L.env.resource_version = (rv ? rv + '-' : '') + 'fanchmwrt-2';
+			L.require('menu-fanchmwrt').then(function() {
+				L.env.resource_version = rv;
+			}, function() {
+				L.env.resource_version = rv;
+			});
+		})();
+		</script>
 		{% endif %}
 	</body>
 </html>

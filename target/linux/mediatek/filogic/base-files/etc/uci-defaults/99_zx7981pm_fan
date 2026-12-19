@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# ZX7981PM 风扇智能温控默认配置
+#
+# /etc/config/zx7981pm_fan:
+#   config fan 'main'
+#       option enabled  '1'     智能温控总开关
+#       option mode     'auto'  auto=智能温控 / on=常开 / off=常关
+#       option on_temp  '55000' 开启阈值 (m℃, 55℃)
+#       option off_temp '45000' 关闭阈值 (m℃, 45℃)
+#       option interval '5'     采样间隔 (秒)
+#
+# 配置文件在 /etc/config/ 下, sysupgrade 时由 base-files 的 keep.d 自动保留。
+# 注意: 新版 uci CLI 对不存在的配置文件直接 `uci set` 会报 "Entry not found",
+# 所以首次创建时直接写文件, 之后再由 uci 修改。
+
+. /lib/functions/uci-defaults.sh
+
+board=$(board_name)
+[ "$board" = "zhixin,zx7981pm" ] || exit 0
+
+if [ ! -f /etc/config/zx7981pm_fan ]; then
+	cat > /etc/config/zx7981pm_fan <<'EOF'
+config fan 'main'
+	option enabled '1'
+	option mode 'auto'
+	option on_temp '55000'
+	option off_temp '45000'
+	option interval '5'
+EOF
+	logger -t zx7981pm-fan "default fan config created"
+fi
+
+# 确保温控守护开机自启 (S97zx7981pm-fan)
+/etc/init.d/zx7981pm-fan enable >/dev/null 2>&1
+
+exit 0

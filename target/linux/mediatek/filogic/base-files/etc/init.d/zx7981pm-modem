@@ -82,3 +82,13 @@ stop_service() {
 
 	modem_power_off
 }
+
+# sysupgrade 兼容 (rc.common 在最后才 source 本脚本, 这里可以覆盖内置函数):
+#   sysupgrade 备份时会对每个 /etc/init.d/* 执行 `$service enabled`,
+#   一旦失败就在新固件的 /etc/uci-defaults/10_disable_services 里写入 `$service disable`,
+#   首次启动时 S10boot 会先执行它, 导致本服务被禁用、开机时序不执行。
+#   另外旧固件备份里可能已经带有 `zx7981pm-modem disable`, 它会 rm 掉 rc.d 里的
+#   S95/K10 符号链接 (在旧 overlay 上还容易留下 whiteout)。
+# 处理: enabled 恒返回成功 (不再生成 disable), disable 变为空操作 (旧的 disable 无效)。
+enabled() { return 0; }
+disable() { return 0; }

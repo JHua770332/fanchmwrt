@@ -21,6 +21,12 @@ return baseclass.extend({
 		'modem': 'fwx_network'
 	},
 	defaultIcon: 'default',
+	menuTitle(child) {
+		// QModem 的 admin/modem 菜单在界面统一显示为 "蜂窝设置"
+		if (child && child.name === 'modem')
+			return '蜂窝设置';
+		return _(child.title);
+	},
 	__init__() {
 		ui.menu.load().then(L.bind(this.render, this));
 	},
@@ -258,7 +264,7 @@ return baseclass.extend({
 					breadcrumbItems.push(homeItem);
 				} else {
 					const breadcrumbItem = E('li', {}, [
-						E('span', {}, [_(currentNode.title)])
+						E('span', {}, [this.menuTitle(currentNode)])
 					]);
 					
 					breadcrumbItems.push(breadcrumbItem);
@@ -327,7 +333,7 @@ return baseclass.extend({
 			const className = 'tabmenu-item-%s %s'.format(child.name, activeClass);
 
 			ul.appendChild(E('li', { 'class': className }, [
-				E('a', { 'href': L.url(url, child.name) }, [ _(child.title) ] )]));
+				E('a', { 'href': L.url(url, child.name) }, [ this.menuTitle(child) ] )]));
 
 			if (isActive)
 				activeNode = child;
@@ -363,7 +369,7 @@ return baseclass.extend({
 			const link = E('a', {
 				'class': (has_submenu ? 'menu ' : '') + (level === 0 ? 'menu-icon-' + (this.menuIcons[child.name] || this.defaultIcon) : ''),
 				'href': has_submenu ? '#' : L.url(url, child.name)
-			}, [_(child.title)]);
+			}, [this.menuTitle(child)]);
 			const li = E('li', { 'class': classes.join(' ') }, has_submenu ? [link, submenu] : [link]);
 			if (has_submenu) {
 				link.setAttribute('aria-expanded', String(is_active));
@@ -394,7 +400,7 @@ return baseclass.extend({
 		ui.menu.getChildren(tree).forEach((child, index) => {
 			const is_active = L.env.requestpath.length ? child.name === L.env.requestpath[0] : index === 0;
 			ul.appendChild(E('li', { 'class': is_active ? 'active' : '' }, [
-				E('a', { 'href': L.url(child.name) }, [_(child.title)])
+				E('a', { 'href': L.url(child.name) }, [this.menuTitle(child)])
 			]));
 			if (is_active) this.renderMainMenu(child, child.name);
 		});

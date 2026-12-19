@@ -1,0 +1,272 @@
+<%+header%>
+<% local json = require "luci.jsonc" %>
+<link rel="stylesheet" href="<%=resource%>/css/common.css?v=1.0">
+<script src="<%=resource%>/jquery-3.7.1.min.js?v=1.0"></script>
+<script src="<%=resource%>/common.js?v=1.0"></script>
+<style>
+.fan-state { display:flex; align-items:center; gap:8px; }
+.fan-dot { width:8px; height:8px; border-radius:50%; background:#9ca3af; }
+.fan-dot.on { background:#22c55e; }
+.fan-dot.off { background:#9ca3af; }
+.fan-value { font-variant-numeric:tabular-nums; }
+.fan-temp { font-size:22px; font-weight:600; font-variant-numeric:tabular-nums; }
+.fan-desc { margin:0 0 16px; line-height:1.7; }
+.fan-divider { border:none; border-top:1px solid rgba(128,128,128,.25); margin:16px 0; }
+.fan-sub { font-size:14px; font-weight:600; margin:0 0 12px; }
+.fan-hint { color:#6b7280; font-size:12px; margin-top:-6px; margin-bottom:12px; }
+[data-darkmode="true"] .fan-hint { color:silver; }
+.switch input:disabled + .slider { opacity:.55; cursor:not-allowed; }
+.fan-actions { display:flex; justify-content:flex-end; gap:8px; }
+.fan-field-error { color:#f87171; font-size:12px; margin-top:4px; display:none; }
+</style>
+
+<div class="fwx-form-card">
+  <div class="form-title">风扇与智能温控</div>
+  <div class="form-desc fan-desc">实时查看 CPU 温度与散热风扇状态，并设置智能温控策略：温度达到开启阈值时自动开启风扇，降至关闭阈值时自动停止，避免频繁启停。</div>
+
+  <div class="form-row">
+    <span class="form-label">CPU 温度</span>
+    <span class="fan-temp" id="fan-temp">--</span>
+  </div>
+  <div class="form-row">
+    <span class="form-label">风扇状态</span>
+    <div class="fan-state" role="status">
+      <span class="fan-dot" id="fan-dot" aria-hidden="true"></span>
+      <span id="fan-state-text">--</span>
+    </div>
+  </div>
+  <div class="form-row">
+    <span class="form-label">当前模式</span>
+    <span class="fan-value" id="fan-mode-text">--</span>
+  </div>
+  <div class="form-row">
+    <span class="form-label">温控守护进程</span>
+    <span class="fan-value" id="fan-daemon-text">--</span>
+  </div>
+  <div class="form-row">
+    <span class="form-label">最近动作</span>
+    <span class="fan-value" id="fan-reason-text">--</span>
+  </div>
+</div>
+
+<div class="fwx-form-card">
+  <div class="fan-sub">温控设置</div>
+
+  <div class="form-row">
+    <label class="form-label" for="fan-enabled">智能温控</label>
+    <label class="switch">
+      <input type="checkbox" id="fan-enabled">
+      <span class="slider"></span>
+    </label>
+  </div>
+  <div class="fan-hint">关闭后温控守护不再自动控制风扇（风扇保持当前状态）；开启后按下面的策略自动控制。</div>
+
+  <div class="form-row">
+    <label class="form-label" for="fan-mode">运行模式</label>
+    <div style="flex:1">
+      <select id="fan-mode" class="input-short">
+        <option value="auto">智能温控（按温度自动开关）</option>
+        <option value="on">常开（风扇持续转动）</option>
+        <option value="off">常关（风扇停止转动）</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="form-row">
+    <label class="form-label" for="fan-on-temp">开启阈值 (℃)</label>
+    <div style="flex:1">
+      <input id="fan-on-temp" type="number" min="20" max="110" step="1" class="input-short">
+      <div class="fan-field-error" id="fan-on-temp-error"></div>
+    </div>
+  </div>
+  <div class="fan-hint">CPU 温度达到或超过该温度时开启风扇（默认 55℃）。</div>
+
+  <div class="form-row">
+    <label class="form-label" for="fan-off-temp">关闭阈值 (℃)</label>
+    <div style="flex:1">
+      <input id="fan-off-temp" type="number" min="0" max="109" step="1" class="input-short">
+      <div class="fan-field-error" id="fan-off-temp-error"></div>
+    </div>
+  </div>
+  <div class="fan-hint">CPU 温度降到或低于该温度时关闭风扇（默认 45℃），必须比开启阈值至少低 1℃。</div>
+
+  <div class="form-row">
+    <label class="form-label" for="fan-interval">采样间隔 (秒)</label>
+    <div style="flex:1">
+      <input id="fan-interval" type="number" min="2" max="300" step="1" class="input-short">
+      <div class="fan-field-error" id="fan-interval-error"></div>
+    </div>
+  </div>
+  <div class="fan-hint">温控守护读取温度的时间间隔（2~300 秒，默认 5 秒）。</div>
+
+  <hr class="fan-divider">
+
+  <div class="form-row fan-actions">
+    <button class="btn btn-secondary" id="fan-refresh" type="button">刷新</button>
+    <button class="btn" id="fan-save" type="button">保存设置</button>
+  </div>
+  <div class="status-tip" id="fan-tip"></div>
+</div>
+
+<script>
+(function() {
+  var status_url = '<%=url("admin/fwx_advance/fan_status")%>';
+  var config_url = '<%=url("admin/fwx_advance/fan_config")%>';
+  var token = <%=json.stringify(luci.dispatcher.context.authtoken or "")%>;
+  var timer = null;
+  var request = null;
+  var saving = false;
+  var loaded = false;
+  var active = true;
+
+  var REASONS = {
+    auto_on: '温度达到开启阈值，自动开启',
+    auto_off: '温度降至关闭阈值，自动关闭',
+    auto_keep_on: '温度高于关闭阈值，保持转动',
+    auto_keep_off: '温度低于开启阈值，保持停转',
+    manual_on: '手动常开',
+    manual_off: '手动常关',
+    disabled: '智能温控已关闭'
+  };
+  var MODES = { auto: '智能温控', on: '常开', off: '常关' };
+
+  function message(text, ok) {
+    showCommonModal(text, ok ? 1500 : 2500, ok ? 'success' : 'error');
+  }
+
+  function tempText(milli) {
+    var n = Number(milli);
+    if (!isFinite(n) || n <= 0) return '--';
+    return (n / 1000).toFixed(1) + ' ℃';
+  }
+
+  function render(data) {
+    loaded = true;
+    var fanOn = data.fan === 1;
+    $('#fan-temp').text(tempText(data.temp));
+    $('#fan-state-text').text(fanOn ? '转动' : '停转');
+    $('#fan-dot').removeClass('on off').addClass(fanOn ? 'on' : 'off');
+    var modeText = MODES[data.mode] || data.mode || '--';
+    if (data.enabled !== 1) modeText += '（智能温控已关闭）';
+    $('#fan-mode-text').text(modeText);
+    $('#fan-daemon-text').text(data.daemon_running === 1 ? '运行中' : '未运行');
+    $('#fan-reason-text').text(REASONS[data.state_reason] || data.state_reason || '--');
+    if (!saving) {
+      $('#fan-enabled').prop('checked', data.enabled === 1);
+      $('#fan-mode').val(data.mode || 'auto');
+      $('#fan-on-temp').val(Math.round(Number(data.on_temp) / 1000));
+      $('#fan-off-temp').val(Math.round(Number(data.off_temp) / 1000));
+      $('#fan-interval').val(data.interval);
+    }
+  }
+
+  function schedule_refresh() {
+    clearTimeout(timer);
+    if (active && !saving) timer = setTimeout(refresh, 3000);
+  }
+
+  function refresh() {
+    if (!active || saving) return;
+    $('#fan-tip').text('加载中...');
+    request = $.ajax({ url: status_url, dataType: 'json', cache: false, timeout: 10000 })
+      .done(function(resp) {
+        if (resp && resp.code === 2000 && resp.data) {
+          render(resp.data);
+          $('#fan-tip').text('');
+        } else {
+          $('#fan-tip').text('读取状态失败');
+        }
+      }).fail(function(xhr, status) {
+        if (status !== 'abort') $('#fan-tip').text('读取状态失败');
+      }).always(function() { request = null; schedule_refresh(); });
+  }
+
+  function showFieldError(id, msg) {
+    $('#' + id + '-error').text(msg).show();
+    $('#' + id).css('border-color', '#f87171');
+  }
+
+  function clearFieldError(id) {
+    $('#' + id + '-error').hide();
+    $('#' + id).css('border-color', '');
+  }
+
+  function validate() {
+    var ok = true;
+    var onTemp = Number($('#fan-on-temp').val());
+    var offTemp = Number($('#fan-off-temp').val());
+    var interval = Number($('#fan-interval').val());
+    clearFieldError('fan-on-temp'); clearFieldError('fan-off-temp'); clearFieldError('fan-interval');
+    if (!isFinite(onTemp) || Math.floor(onTemp) !== onTemp || onTemp < 20 || onTemp > 110) {
+      showFieldError('fan-on-temp', '开启阈值必须是 20~110 的整数'); ok = false;
+    }
+    if (!isFinite(offTemp) || Math.floor(offTemp) !== offTemp || offTemp < 0 || offTemp > 109) {
+      showFieldError('fan-off-temp', '关闭阈值必须是 0~109 的整数'); ok = false;
+    }
+    if (ok && onTemp < offTemp + 1) {
+      showFieldError('fan-on-temp', '开启阈值必须至少比关闭阈值高 1℃'); ok = false;
+    }
+    if (!isFinite(interval) || Math.floor(interval) !== interval || interval < 2 || interval > 300) {
+      showFieldError('fan-interval', '采样间隔必须是 2~300 的整数'); ok = false;
+    }
+    return ok;
+  }
+
+  function save() {
+    if (saving || !loaded) return;
+    if (!validate()) return;
+    saving = true;
+    clearTimeout(timer);
+    if (request) request.abort();
+    $('#fan-save').prop('disabled', true);
+    $('#fan-tip').text('保存中...');
+    $.ajax({
+      url: config_url,
+      type: 'POST',
+      dataType: 'json',
+      timeout: 20000,
+      data: {
+        enabled: $('#fan-enabled').prop('checked') ? '1' : '0',
+        mode: $('#fan-mode').val(),
+        on_temp: String($('#fan-on-temp').val()),
+        off_temp: String($('#fan-off-temp').val()),
+        interval: String($('#fan-interval').val()),
+        token: token
+      }
+    }).done(function(resp) {
+      if (resp && resp.code === 2000 && resp.data) {
+        saving = false;
+        render(resp.data);
+        $('#fan-tip').text('');
+        message('保存成功', true);
+      } else {
+        saving = false;
+        $('#fan-tip').text('');
+        message((resp && resp.message) || '保存失败', false);
+      }
+    }).fail(function(xhr) {
+      saving = false;
+      $('#fan-tip').text('');
+      message((xhr.responseJSON && xhr.responseJSON.message) || '保存失败', false);
+    }).always(function() {
+      $('#fan-save').prop('disabled', false);
+      schedule_refresh();
+    });
+  }
+
+  $('#fan-refresh').on('click', function() {
+    if (!saving) { clearTimeout(timer); refresh(); }
+  });
+  $('#fan-save').on('click', save);
+  $('#fan-on-temp, #fan-off-temp, #fan-interval').on('input', function() {
+    clearFieldError(this.id);
+  });
+  $(window).on('pagehide', function() {
+    active = false;
+    clearTimeout(timer);
+    if (request) request.abort();
+  });
+  refresh();
+})();
+</script>
+<%+footer%>

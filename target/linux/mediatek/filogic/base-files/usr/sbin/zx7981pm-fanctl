@@ -1,0 +1,208 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# ZX7981PM 风扇控制与智能温控 (CPU 温度 -> GPIO5 散热风扇)
+#
+# 硬件:
+#   fan  GPIO5  gpio-export, ACTIVE_LOW; sysfs 逻辑值 1 = 停转, 0 = 转动
+#               (原厂 SDK 文档与 ZX7981PM.md 外设表均标注 "1 (停转)";
+#                真机实测: fan=0 时温度下降, fan=1 时温度保持/微升)
+#   CPU 温度: /sys/class/thermal/thermal_zone0/temp (m℃, type=cpu-thermal)
+#   本机无 PWM 风扇, 风扇只能开关 (无法调速)
+#
+# 配置: /etc/config/zx7981pm_fan
+#   config fan 'main'
+#       option enabled '1'     # 智能温控总开关 (0 = 关闭守护, 不自动控制)
+#       option mode 'auto'     # auto = 智能温控; on = 常开(转动); off = 常关(停转)
+#       option on_temp '55000' # 开启阈值, m℃ (>= 此温度开风扇)
+#       option off_temp '45000'# 关闭阈值, m℃ (<= 此温度关风扇)
+#       option interval '5'    # 采样间隔, 秒
+#   on_temp 必须大于 off_temp (滞回, 防止频繁启停)
+#
+# 用法:
+#   zx7981pm-fanctl daemon   常驻循环 (由 /etc/init.d/zx7981pm-fan 启动)
+#   zx7981pm-fanctl apply    读取配置立即应用一次 (手动/界面修改后调用)
+#   zx7981pm-fanctl status   输出 JSON 状态 (供 LuCI 页面使用)
+#   zx7981pm-fanctl on|off   强制开/关风扇 (直接写 GPIO, 不持久化)
+#
+# 逻辑 GPIO 约定:
+#   fan_logic=1 表示风扇转动 (sysfs 值 0), fan_logic=0 表示停转 (sysfs 值 1)
+#   所有函数内部统一使用 fan_logic, 只写 sysfs 的地方做一次转换
+
+CONFIG_NAME="zx7981pm_fan"
+FAN_GPIO="/sys/class/gpio/fan/value"
+TEMP_FILE="/sys/class/thermal/thermal_zone0/temp"
+
+log() {
+	logger -t zx7981pm-fan "$*"
+}
+
+is_zx7981pm() {
+	[ "$(cat /proc/device-tree/model 2>/dev/null | tr -d '\0')" = "Zhixin ZX7981PM" ] || \
+	[ -d /sys/class/gpio/fan ] || [ -d /sys/class/gpio/gpio5 ]
+}
+
+# 逻辑 1=转动 -> sysfs 0; 逻辑 0=停转 -> sysfs 1
+fan_set_logic() {
+	local logic="$1"
+	[ -w "$FAN_GPIO" ] || return 1
+	if [ "$logic" = "1" ]; then
+		echo 0 > "$FAN_GPIO"
+	else
+		echo 1 > "$FAN_GPIO"
+	fi
+}
+
+# 当前 sysfs 值 -> 逻辑 (1=转动)
+fan_get_logic() {
+	local v
+	v="$(cat "$FAN_GPIO" 2>/dev/null)" || { echo 0; return; }
+	if [ "$v" = "0" ]; then echo 1; else echo 0; fi
+}
+
+read_temp() {
+	cat "$TEMP_FILE" 2>/dev/null || echo 0
+}
+
+cfg_get() {
+	local opt="$1" def="$2" val
+	val="$(uci -q get ${CONFIG_NAME}.main.${opt} 2>/dev/null)"
+	[ -n "$val" ] || val="$def"
+	echo "$val"
+}
+
+normalize_config() {
+	local enabled mode on_temp off_temp interval
+	enabled="$(cfg_get enabled 1)"
+	mode="$(cfg_get mode auto)"
+	on_temp="$(cfg_get on_temp 55000)"
+	off_temp="$(cfg_get off_temp 45000)"
+	interval="$(cfg_get interval 5)"
+
+	case "$enabled" in 0|1) ;; *) enabled=1 ;; esac
+	case "$mode" in auto|on|off) ;; *) mode=auto ;; esac
+	case "$on_temp" in ''|*[!0-9]*) on_temp=55000 ;; esac
+	case "$off_temp" in ''|*[!0-9]*) off_temp=45000 ;; esac
+	case "$interval" in ''|*[!0-9]*|0) interval=5 ;; esac
+	# 允许阈值写成 ℃ (如 55) 或 m℃ (如 55000), 统一成 m℃
+	[ "$on_temp" -lt 1000 ] && on_temp=$((on_temp * 1000))
+	[ "$off_temp" -lt 1000 ] && off_temp=$((off_temp * 1000))
+	[ "$on_temp" -gt 150000 ] && on_temp=150000
+	[ "$on_temp" -lt 10000 ] && on_temp=10000
+	[ "$off_temp" -gt 149000 ] && off_temp=149000
+	[ "$off_temp" -lt 0 ] && off_temp=0
+	# 滞回: on_temp 必须比 off_temp 至少高 1000 m℃ (1℃)
+	[ "$on_temp" -le "$off_temp" ] && on_temp=$((off_temp + 1000))
+	[ "$interval" -lt 2 ] && interval=2
+	[ "$interval" -gt 300 ] && interval=300
+
+	ENABLED="$enabled"; MODE="$mode"; ON_TEMP="$on_temp"; OFF_TEMP="$off_temp"; INTERVAL="$interval"
+}
+
+# 读取持久化的运行状态 (由 apply/daemon 写入, 界面只读)
+STATE_FILE="/tmp/zx7981pm-fan.state"
+PID_FILE="/tmp/zx7981pm-fan.pid"
+state_write() {
+	local fan="$1" reason="$2"
+	printf 'fan=%s\nreason=%s\nupdated=%s\n' "$fan" "$reason" "$(date +%s)" > "$STATE_FILE" 2>/dev/null
+}
+
+apply_once() {
+	normalize_config
+	local temp fan now reason
+	temp="$(read_temp)"
+	now="$(fan_get_logic)"
+
+	if [ "$ENABLED" != "1" ]; then
+		# 智能温控关闭: 不改变当前 GPIO, 仅记录
+		state_write "$now" "disabled"
+		return 0
+	fi
+
+	case "$MODE" in
+	on)
+		fan=1; reason="manual_on"
+		;;
+	off)
+		fan=0; reason="manual_off"
+		;;
+	auto)
+		if [ "$now" = "1" ]; then
+			# 当前转动: 温度降到 <= off_temp 才停
+			if [ "$temp" -le "$OFF_TEMP" ]; then fan=0; reason="auto_off"; else fan=1; reason="auto_keep_on"; fi
+		else
+			# 当前停转: 温度升到 >= on_temp 才转
+			if [ "$temp" -ge "$ON_TEMP" ]; then fan=1; reason="auto_on"; else fan=0; reason="auto_keep_off"; fi
+		fi
+		;;
+	esac
+
+	if [ "$fan" != "$now" ]; then
+		fan_set_logic "$fan"
+		if [ "$fan" = "1" ]; then
+			log "fan ON  (temp=${temp}mC, mode=${MODE}, reason=${reason})"
+		else
+			log "fan OFF (temp=${temp}mC, mode=${MODE}, reason=${reason})"
+		fi
+	fi
+	state_write "$fan" "$reason"
+}
+
+daemon_loop() {
+	is_zx7981pm || { log "not zx7981pm, exit"; exit 0; }
+	echo "$$" > "$PID_FILE" 2>/dev/null
+	normalize_config
+	log "fan control daemon started (enabled=${ENABLED}, mode=${MODE}, on=${ON_TEMP}, off=${OFF_TEMP}, interval=${INTERVAL}s)"
+	while true; do
+		apply_once
+		sleep "$INTERVAL"
+	done
+}
+
+print_status() {
+	normalize_config
+	local temp fan now
+	temp="$(read_temp)"
+	now="$(fan_get_logic)"
+	local st_fan="" st_reason="" st_updated=""
+	if [ -f "$STATE_FILE" ]; then
+		. "$STATE_FILE" 2>/dev/null
+		st_fan="${fan:-}"; st_reason="${reason:-}"; st_updated="${updated:-}"
+	fi
+	# daemon 是否在运行 (优先按 PID 文件判断, 避免 pidof 对脚本名匹配不可靠)
+	local pid="" running=0
+	local pids=""
+	[ -f "$PID_FILE" ] && pids="$(cat "$PID_FILE" 2>/dev/null)"
+	pids="$pids $(pidof zx7981pm-fanctl 2>/dev/null)"
+	for p in $pids; do
+		case "$p" in ''|*[!0-9]*) continue ;; esac
+		if [ -d "/proc/$p" ] && grep -q "daemon" "/proc/$p/cmdline" 2>/dev/null; then
+			pid="$p"; running=1; break
+		fi
+	done
+	cat <<-EOF
+	{"enabled":${ENABLED},"mode":"${MODE}","on_temp":${ON_TEMP},"off_temp":${OFF_TEMP},"interval":${INTERVAL},"temp":${temp},"fan":${now},"state_fan":${st_fan:-$now},"state_reason":"${st_reason}","state_updated":${st_updated:-0},"daemon_running":${running},"daemon_pid":"${pid}"}
+	EOF
+}
+
+case "$1" in
+	daemon)
+		daemon_loop
+		;;
+	apply)
+		apply_once
+		;;
+	status)
+		print_status
+		;;
+	on)
+		fan_set_logic 1; state_write 1 "manual_on"; log "fan ON (manual)"
+		;;
+	off)
+		fan_set_logic 0; state_write 0 "manual_off"; log "fan OFF (manual)"
+		;;
+	*)
+		echo "Usage: $0 {daemon|apply|status|on|off}" >&2
+		exit 1
+		;;
+esac

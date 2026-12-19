@@ -1,0 +1,31 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# ZX7981PM 风扇智能温控守护
+#
+# 由 /usr/sbin/zx7981pm-fanctl daemon 按 /etc/config/zx7981pm_fan 的配置
+# 周期性读取 CPU 温度 (/sys/class/thermal/thermal_zone0/temp) 并控制
+# GPIO5 散热风扇 (fan, ACTIVE_LOW: sysfs 1=停转, 0=转动)。
+#
+# START=97 必须排在 S94gpio_switch 之后: gpio_switch 开机时会按
+# system.fan.value 直接写一次 GPIO, 排在它后面才能保证温控逻辑最终生效。
+
+START=97
+STOP=10
+
+USE_PROCD=1
+
+start_service() {
+	[ "$(cat /proc/device-tree/model 2>/dev/null | tr -d '\0')" = "Zhixin ZX7981PM" ] || \
+		[ -d /sys/class/gpio/fan ] || return 0
+
+	procd_open_instance
+	procd_set_param command /usr/sbin/zx7981pm-fanctl daemon
+	procd_set_param respawn 60 5 5
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+reload_service() {
+	restart
+}

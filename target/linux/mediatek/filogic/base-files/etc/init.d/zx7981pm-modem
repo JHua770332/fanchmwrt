@@ -3,16 +3,25 @@
 #
 # ZX7981PM 5G 模组上电时序控制
 #
-# 硬件 (对齐原厂 SDK mt7981b-ZX7981PM.dts, 均为 ACTIVE_LOW):
-#   5gpower   GPIO25  5G 模组电源  (输出 0 = 供电, 1 = 断电)
-#   5gpwrkey  GPIO2   5G 模组开机键
+# 硬件 (对齐原厂 SDK mt7981b-ZX7981PM.dts):
+#   5gpower   GPIO25  5G 模组电源  (sysfs 逻辑值: 1 = 供电, 0 = 断电)
+#   5gpwrkey  GPIO2   5G 模组开机键 (0 -> 1 -> 0 脉冲 = 按一次开机键)
 #   5gsim     GPIO15  SIM 卡切换
-#   fan       GPIO5   散热风扇      (输出 0 = 停转, 1 = 全速)
+#   fan       GPIO5   散热风扇
 #
-# 模组: Quectel X62 (USB VID 0x2C7C PID 0x0801/0x0122)
-#       驱动: option (ttyUSB*) + qmi_wwan (wwan0)
+# 实测 (真机 Quectel RM500U-CN, 2c7c:0900):
+#   - 只给 5gpower=1 不按开机键, 模组不会枚举 USB;
+#   - 先断电 5gpower=0 -> 上电 5gpower=1 -> 等 2s ->
+#     5gpwrkey 0->1->0 脉冲, 模组才会稳定枚举成
+#     cdc_ether usb0 + option ttyUSB0-4, 被 QModem 识别为 rm500u-cn。
+#   - 注意: /etc/config/system 里 system.5gpower 的 gpio_switch 默认值
+#     必须是 1 (供电), 否则 S94gpio_switch 会把刚上电的模组再次断电。
+#   - 本脚本 START=95, 排在 S94gpio_switch 之后执行, 这样即使老配置里
+#     system.5gpower.value 仍是 0, 也会在开机最后被重新上电+脉冲修正。
+#
+# 本脚本在仓库中必须保持 100755 (可执行), 否则 S90zx7981pm-modem 不会执行。
 
-START=90
+START=95
 STOP=10
 
 USE_PROCD=1
@@ -26,25 +35,39 @@ export_gpio() {
 }
 
 modem_power_on() {
-	# 注意: 5gpower 为 ACTIVE_LOW, 输出 0 才是给模组供电
+	# 若模组已经上电, 先等它自己启动完成 (冷启动约 15s 内枚举),
+	# 避免在模组启动中途又掉电复位
+	if [ "$(cat /sys/class/gpio/5gpower/value 2>/dev/null)" = "1" ]; then
+		for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+			if ls /dev/ttyUSB* >/dev/null 2>&1; then
+				logger -t zx7981pm-modem "5G modem already enumerated, skip power cycle"
+				return 0
+			fi
+			sleep 1
+		done
+	fi
+
+	# 1) 先断电 1s, 确保模组彻底复位
 	echo 0 > /sys/class/gpio/5gpower/value 2>/dev/null
 	sleep 1
 
-	# 开机键脉冲 (ACTIVE_LOW)
+	# 2) 上电并等待电源稳定
+	echo 1 > /sys/class/gpio/5gpower/value 2>/dev/null
+	sleep 2
+
+	# 3) 开机键脉冲: 0 -> 1 -> 0
 	echo 0 > /sys/class/gpio/5gpwrkey/value 2>/dev/null
 	sleep 1
 	echo 1 > /sys/class/gpio/5gpwrkey/value 2>/dev/null
+	sleep 1
+	echo 0 > /sys/class/gpio/5gpwrkey/value 2>/dev/null
 
-	logger -t zx7981pm-modem "5G modem power-on sequence done (5gpower=0)"
-
-	# 模组上电后, 延迟等待 SIM 就绪 + 网络注册, 再自动识别 APN
-	( sleep 20 && /usr/sbin/zx7981pm-apn-detect --apply ) &
+	logger -t zx7981pm-modem "5G modem power-on sequence done (5gpower=1, pwrkey pulsed)"
 }
 
 modem_power_off() {
-	# ACTIVE_LOW: 输出 1 = 断电
-	echo 1 > /sys/class/gpio/5gpower/value 2>/dev/null
-	logger -t zx7981pm-modem "5G modem powered off (5gpower=1)"
+	echo 0 > /sys/class/gpio/5gpower/value 2>/dev/null
+	logger -t zx7981pm-modem "5G modem powered off (5gpower=0)"
 }
 
 start_service() {
@@ -56,5 +79,6 @@ start_service() {
 
 stop_service() {
 	[ "$(board_name)" = "zhixin,zx7981pm" ] || return 0
+
 	modem_power_off
 }

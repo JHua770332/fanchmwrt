@@ -20,4 +20,11 @@ uci -q set qmodem.main.try_preset_pcie='0'
 uci -q set qmodem.main.start_delay='10'
 uci -q commit qmodem
 
+# 旧固件生成的 /etc/config/system 里 system.5gpower.value='0',
+# S94gpio_switch 会据此把 5G 模组断电。迁移成 1 (供电)。
+if [ "$(uci -q get system.5gpower.gpio_pin)" = "5gpower" ]; then
+	uci -q set system.5gpower.value='1'
+	uci -q commit system
+fi
+
 exit 0

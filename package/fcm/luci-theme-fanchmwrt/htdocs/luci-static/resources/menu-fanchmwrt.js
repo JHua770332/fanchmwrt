@@ -17,7 +17,8 @@ return baseclass.extend({
 		'fwx_tools': 'fwx_tools',
 		'fwx_games': 'fwx_games',
 		'fwx_cloud_service': 'fwx_cloud_service',
-		'fwx_ac': 'fwx_ac'
+		'fwx_ac': 'fwx_ac',
+		'modem': 'fwx_network'
 	},
 	defaultIcon: 'default',
 	__init__() {
@@ -305,7 +306,8 @@ return baseclass.extend({
 
 	getMenuCategory(menuName) {
 		const normalizedName = (menuName || '').toLowerCase();
-		if (normalizedName.startsWith('fwx')) {
+		// QModem 的菜单挂在 admin/modem 下, 归入普通模式, 方便在 fwx_dashboard 直接看到
+		if (normalizedName.startsWith('fwx') || normalizedName === 'modem') {
 			return 'menu-item-basic';
 		}
 		return 'menu-item-advanced';

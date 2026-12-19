@@ -10,16 +10,21 @@
 #   fan       GPIO5   散热风扇
 #
 # 实测 (真机 Quectel RM500U-CN, 2c7c:0900):
-#   - 只给 5gpower=1 不按开机键, 模组不会枚举 USB;
-#   - 先断电 5gpower=0 -> 上电 5gpower=1 -> 等 2s ->
+#   - 只给 5gpower=1 不按开机键: 模组可能在约 20s 时短暂枚举出
+#     ttyUSB0-4, 但约 18s 后(开机约 38s) USB 整体掉线且不再枚举,
+#     QModem 无法识别。真机日志实测 (刷机后): 19.9s 枚举 -> 38.3s disconnect。
+#   - 必须每次开机都执行完整时序: 断电 5gpower=0 -> 上电 5gpower=1 -> 等 2s ->
 #     5gpwrkey 0->1->0 脉冲, 模组才会稳定枚举成
-#     cdc_ether usb0 + option ttyUSB0-4, 被 QModem 识别为 rm500u-cn。
+#     cdc_ether usb0 + option ttyUSB0-4, 被 QModem 识别为 rm500u-cn,
+#     并保持在线(实测 >2 分钟无掉线)。
+#   - 因此不要因为 /dev/ttyUSB* 已存在就跳过时序: 那是模组未按开机键的
+#     不稳定枚举, 跳过会导致随后掉线。本脚本始终执行完整时序。
 #   - 注意: /etc/config/system 里 system.5gpower 的 gpio_switch 默认值
 #     必须是 1 (供电), 否则 S94gpio_switch 会把刚上电的模组再次断电。
 #   - 本脚本 START=95, 排在 S94gpio_switch 之后执行, 这样即使老配置里
 #     system.5gpower.value 仍是 0, 也会在开机最后被重新上电+脉冲修正。
 #
-# 本脚本在仓库中必须保持 100755 (可执行), 否则 S90zx7981pm-modem 不会执行。
+# 本脚本在仓库中必须保持 100755 (可执行), 否则 S95zx7981pm-modem 不会执行。
 
 START=95
 STOP=10
@@ -35,18 +40,8 @@ export_gpio() {
 }
 
 modem_power_on() {
-	# 若模组已经上电, 先等它自己启动完成 (冷启动约 15s 内枚举),
-	# 避免在模组启动中途又掉电复位
-	if [ "$(cat /sys/class/gpio/5gpower/value 2>/dev/null)" = "1" ]; then
-		for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-			if ls /dev/ttyUSB* >/dev/null 2>&1; then
-				logger -t zx7981pm-modem "5G modem already enumerated, skip power cycle"
-				return 0
-			fi
-			sleep 1
-		done
-	fi
-
+	# 始终执行完整上电时序: 模组上电但未按开机键时可能短暂枚举后掉线,
+	# 不能因为 /dev/ttyUSB* 已存在就跳过 (真机实测会 38s 掉线不再枚举)。
 	# 1) 先断电 1s, 确保模组彻底复位
 	echo 0 > /sys/class/gpio/5gpower/value 2>/dev/null
 	sleep 1
@@ -65,6 +60,20 @@ modem_power_on() {
 	logger -t zx7981pm-modem "5G modem power-on sequence done (5gpower=1, pwrkey pulsed)"
 }
 
+# 后台确认模组是否在约 25s 内枚举 (不阻塞开机), 并把结果写日志便于排查
+modem_wait_enumerated() {
+	(
+		for i in $(seq 1 25); do
+			if ls /dev/ttyUSB* >/dev/null 2>&1; then
+				logger -t zx7981pm-modem "5G modem enumerated after power-on sequence (ttyUSB: $(ls /dev/ttyUSB* | tr '\n' ' '))"
+				return 0
+			fi
+			sleep 1
+		done
+		logger -t zx7981pm-modem "WARNING: 5G modem not enumerated within 25s after power-on sequence"
+	) &
+}
+
 modem_power_off() {
 	echo 0 > /sys/class/gpio/5gpower/value 2>/dev/null
 	logger -t zx7981pm-modem "5G modem powered off (5gpower=0)"
@@ -75,6 +84,7 @@ start_service() {
 
 	export_gpio
 	modem_power_on
+	modem_wait_enumerated
 }
 
 stop_service() {

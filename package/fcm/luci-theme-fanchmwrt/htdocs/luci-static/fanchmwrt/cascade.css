@@ -1775,6 +1775,14 @@ header {
 	--menu-icon-image: url('icons/fwx_wireless.svg');
 }
 
+.menu-icon-fwx_tower:before {
+	--menu-icon-image: url('icons/fwx_tower.svg');
+}
+
+.menu-icon-fwx_chip:before {
+	--menu-icon-image: url('icons/fwx_chip.svg');
+}
+
 
 
 
@@ -2070,6 +2078,17 @@ header a.menu:after {
 .sidebar-nav .nav .dropdown-menu li a {
 	font-size: 13px;
 	padding: 8px 12px 8px 42px;
+}
+
+.sidebar-nav .nav .dropdown-menu li a[class*="menu-icon-"]:before {
+	content: '';
+	flex: 0 0 16px;
+	width: 16px;
+	height: 16px;
+	margin-right: 8px;
+	background-color: currentColor;
+	-webkit-mask: var(--menu-icon-image, url('icons/default.svg')) center / contain no-repeat;
+	mask: var(--menu-icon-image, url('icons/default.svg')) center / contain no-repeat;
 }
 
 :root:not([data-darkmode="true"]) .sidebar-nav {

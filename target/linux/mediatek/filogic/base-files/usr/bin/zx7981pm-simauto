@@ -1,0 +1,269 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# zx7981pm-simauto —— ZX7981PM 双卡槽自动切卡守护进程
+# (移植自参考固件 usr/bin/mwrt-simauto, 适配本机 2 个卡槽: 0=卡槽1, 1=卡槽2)
+#
+#  一、什么时候切 (任一条件成立就换到另一张卡)
+#    1. 掉线: 蜂窝线路连续 N 个周期(默认 4 个, 每周期 15 秒)检测不通。
+#    2. 卡故障: 当前卡槽读到"未插卡/卡已移除/卡错误/卡物理失效", 连续 2 个周期。
+#    3. 信号过弱(可选): 当前卡槽设了 RSRP 阈值(如 -115), 连续 3 个周期低于它。
+#    4. 当前卡槽被取消勾选: 立即换到另一个勾选的卡槽。
+#
+#  二、换到哪张卡
+#    只在勾选的卡槽里轮换(卡槽1 <-> 卡槽2)。跳过最近 30 分钟内已确认"没卡/卡坏"的卡槽;
+#    切过去发现是空槽/坏卡, 立即标记并继续换回(最多 3 跳)。
+#
+#  三、怎么切
+#    写 uci zx7981pm_sim.main.simsel -> commit -> 后台 /usr/bin/zx7981pm-simswitch <slot>
+#    (GPIO 5gsim + AT+QUIMSLOT + AT+CFUN=0/1 重读卡, 约 15~40 秒)
+#    切卡期间持有 /tmp/zx7981pm-sim.lock, 与手动切卡/simstat/simcfg 互斥。
+#
+#  四、防抖与防乒乓
+#    · 开机 3 分钟内只观察不动作;
+#    · 切完先等 60 秒让模组注册、拨号, 这段时间不计掉线周期;
+#    · 两次自动切换之间最少间隔 5 分钟, 一小时最多自动切 6 次;
+#    · 用户手动换卡槽(simsel 变了)或开关关了: 计数清零, 重新观察;
+#    · 模组还没就绪(simstat 读不到、busy)不计入失败。
+#
+# 状态写 /tmp/zx7981pm-simauto.json, 日志 /tmp/zx7981pm-simauto.log。
+
+. /usr/lib/zx7981pm-sim.sh
+
+CYCLE=15
+GRACE=60
+BOOT_GRACE=180
+MIN_GAP=300
+BAD_TTL=1800
+MAX_PER_HOUR=6
+STATE=/tmp/zx7981pm-simauto.json
+LOG=/tmp/zx7981pm-simauto.log
+
+log() {
+	echo "$(date '+%F %T') $*" >> "$LOG"
+	logger -t zx7981pm-simauto "$*" 2>/dev/null
+	if [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 32768 ]; then
+		tail -n 100 "$LOG" > "$LOG.n" 2>/dev/null && mv "$LOG.n" "$LOG" 2>/dev/null
+	fi
+}
+
+ucfg() { uci -q get "${SIM_CFG_NAME}.${SIM_CFG_SECTION}.$1" 2>/dev/null; }
+
+# ---- 联网探测 (输出 up/down) ----
+probe_online() {
+	local dev addr
+	dev=$(ifstatus "$CELL_IF" 2>/dev/null | sed -n 's/.*"l3_device": *"\([^"]*\)".*/\1/p' | head -1)
+	[ -n "$dev" ] || { echo down; return; }
+	addr=$(ucfg pingaddr); [ -n "$addr" ] || addr=119.29.29.29
+	if ping -c 1 -W 3 -I "$dev" "$addr" >/dev/null 2>&1 || ping -c 1 -W 3 -I "$dev" 223.5.5.5 >/dev/null 2>&1; then
+		echo up
+	else
+		echo down
+	fi
+}
+
+# 读 simstat 的 JSON, 输出: "<busy> <code>"
+read_sim() {
+	local j busy code
+	j=$(/usr/bin/zx7981pm-simstat 2>/dev/null)
+	busy=$(echo "$j" | sed -n 's/.*"busy": *\([0-9]*\).*/\1/p')
+	code=$(echo "$j" | sed -n 's/.*"code": *"\([^"]*\)".*/\1/p')
+	echo "${busy:-0} ${code:-x}"
+}
+is_nocard() { case "$1" in 0|98|99|100) return 0 ;; *) return 1 ;; esac; }
+
+# 当前 RSRP (dBm 整数; 读不到/数据过期输出空)
+read_rsrp() {
+	local f=/tmp/zx7981pm_cellinfo.json ts now
+	[ -f "$f" ] || return
+	ts=$(sed -n 's/^{"ts": *\([0-9]*\).*/\1/p' "$f" | head -1)
+	now=$(date +%s)
+	[ -n "$ts" ] && [ $((now - ts)) -le 60 ] || return
+	sed -n 's/.*"serving":{[^}]*"rsrp": *\(-\{0,1\}[0-9]*\).*/\1/p' "$f" | head -1
+}
+
+# 该卡槽是否允许参与自动切换
+slot_allowed() {
+	local v
+	case "$1" in
+		0) v=$(ucfg simauto_s0); [ "${v:-1}" = "1" ] ;;
+		1) v=$(ucfg simauto_s1); [ "${v:-1}" = "1" ] ;;
+		*) return 1 ;;
+	esac
+}
+
+BAD0=0; BAD1=0
+slot_bad() {
+	local now t
+	now=$(date +%s)
+	eval "t=\$BAD$1"
+	[ "${t:-0}" -gt 0 ] && [ $((now - t)) -lt $BAD_TTL ]
+}
+mark_bad() { eval "BAD$1=$(date +%s)"; }
+clear_bad() { eval "BAD$1=0"; }
+
+# 另一张卡 (只有两个卡槽)
+get_next() {
+	local cur=$1 s other
+	case "$cur" in 0) other=1 ;; 1) other=0 ;; *) other=0 ;; esac
+	slot_allowed "$other" || return 1
+	slot_bad "$other" && return 1
+	echo "$other"
+	return 0
+}
+
+# 实际切卡
+do_switch() {
+	local target=$1
+	if sim_lock_alive; then log "别处正在切卡(锁被占用), 本次不动"; return 1; fi
+	uci -q set "${SIM_CFG_NAME}.${SIM_CFG_SECTION}.simsel=$target" && uci -q commit "${SIM_CFG_NAME}" || { log "写 simsel 失败"; return 1; }
+	( /usr/bin/zx7981pm-simswitch "$target" >/dev/null 2>&1 & )
+	# 等切卡脚本结束 (最长 120 秒)
+	local n=0
+	sleep 3
+	while [ $n -lt 40 ]; do
+		sim_lock_alive || break
+		sleep 3; n=$((n + 1))
+	done
+	return 0
+}
+
+write_state() {   # $1=状态文案 $2=当前槽 $3=掉线周期数
+	printf '{"ts":%s,"enabled":1,"cur":"%s","down":%s,"need":%s,"state":"%s","last":"%s","switches_1h":%s}\n' \
+		"$(date +%s)" "$2" "${3:-0}" "${NEED:-4}" "$1" "$LAST_DESC" "$SW_CNT" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
+}
+
+switch_from() {
+	local from=$1 reason=$2 next hops=0 st
+	while [ $hops -lt 3 ]; do
+		next=$(get_next "$from")
+		if [ -z "$next" ]; then
+			if [ $hops -eq 0 ]; then
+				log "触发条件:$reason; 没有其它可用卡槽(未勾选或判为无卡), 保持 $(sim_slot_name "$from")"
+			else
+				log "已无其它可用卡槽(未勾选或判为无卡), 停在 $(sim_slot_name "$from")"
+			fi
+			return 1
+		fi
+		log "触发条件:$reason; 切换 $(sim_slot_name "$from") -> $(sim_slot_name "$next")"
+		write_state "切卡中" "$from" 0
+		do_switch "$next" || return 1
+		SW_CNT=$((SW_CNT + 1)); last_switch=$(date +%s)
+		LAST_DESC="$(date '+%m-%d %H:%M') $(sim_slot_name "$from") -> $(sim_slot_name "$next")($reason)"
+		last_slot=$next
+		set -- $(read_sim); st=$2
+		if is_nocard "$st"; then
+			mark_bad "$next"
+			log "$(sim_slot_name "$next") 读不到卡(状态码 $st), 标记为无卡 30 分钟, 继续换下一张"
+			from=$next; hops=$((hops + 1)); continue
+		fi
+		return 0
+	done
+	return 1
+}
+
+ONCE=0
+[ "$1" = "once" ] && { CYCLE=0; ONCE=1; }
+CELL_IF=$(sim_cell_iface)
+log "自动切卡守护进程启动, 蜂窝接口 $CELL_IF"
+
+down=0; simerr=0; weak=0
+last_slot=""; last_switch=0; grace_until=0; grace_msg="启动观察中"
+SW_CNT=0; SW_WIN_START=$(date +%s); LAST_DESC="无"
+NEED=4
+
+while true; do
+	[ "$CYCLE" -gt 0 ] && sleep "$CYCLE"
+
+	if [ "$(ucfg simauto)" != "1" ]; then
+		[ -f "$STATE" ] && rm -f "$STATE"
+		down=0; simerr=0; weak=0; last_slot=""
+		[ "$CYCLE" = "0" ] && exit 0
+		continue
+	fi
+
+	NEED=$(ucfg simauto_down); case "$NEED" in ''|*[!0-9]*) NEED=4 ;; esac
+	[ "$NEED" -lt 2 ] && NEED=2
+
+	now=$(date +%s)
+	[ $((now - SW_WIN_START)) -ge 3600 ] && { SW_WIN_START=$now; SW_CNT=0; }
+
+	cur=$(sim_norm_slot "$(ucfg simsel)")
+	if [ "$cur" != "$last_slot" ]; then
+		[ -n "$last_slot" ] && log "卡槽变为 $(sim_slot_name "$cur")(非本进程切换), 计数清零"
+		last_slot=$cur; down=0; simerr=0; weak=0; clear_bad "$cur"
+		grace_until=$((now + GRACE)); grace_msg="启动观察中"
+	fi
+
+	up=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+	if [ "$ONCE" != "1" ] && [ "${up:-0}" -lt "$BOOT_GRACE" ]; then write_state "开机观察中" "$cur" 0; [ "$CYCLE" = "0" ] && exit 0; continue; fi
+
+	if sim_lock_alive; then write_state "切卡中" "$cur" "$down"; [ "$CYCLE" = "0" ] && exit 0; continue; fi
+	if [ "$ONCE" != "1" ] && [ "$now" -lt "$grace_until" ]; then write_state "$grace_msg" "$cur" 0; [ "$CYCLE" = "0" ] && exit 0; continue; fi
+
+	reason=""
+
+	# 条件4: 当前卡槽被取消勾选 -> 立即换
+	slot_allowed "$cur" || reason="当前卡槽已取消勾选"
+
+	# 条件2: 卡故障
+	if [ -z "$reason" ]; then
+		set -- $(read_sim); sbusy=$1; scode=$2
+		if [ "$sbusy" != "1" ]; then
+			if is_nocard "$scode"; then
+				simerr=$((simerr + 1))
+			elif [ "$scode" != "x" ]; then
+				simerr=0
+			fi
+			if [ "$simerr" -ge 2 ]; then
+				reason="卡状态异常(状态码 $scode)"
+				mark_bad "$cur"
+			fi
+		fi
+	fi
+
+	# 条件1: 掉线周期
+	if [ -z "$reason" ]; then
+		if [ "$(probe_online)" = "up" ]; then
+			[ "$down" -gt 0 ] && log "线路恢复"
+			down=0
+		else
+			down=$((down + 1))
+			[ "$down" -eq 1 ] && log "蜂窝线路检测不通(1/$NEED)"
+			[ "$down" -ge "$NEED" ] && reason="线路连续 $down 个周期不通"
+		fi
+	fi
+
+	# 条件3: 信号过弱
+	if [ -z "$reason" ]; then
+		thr=$(ucfg "simauto_sig$cur")
+		case "$thr" in ''|*[!0-9-]*) thr="" ;; esac
+		if [ -n "$thr" ] && [ "$thr" -lt 0 ]; then
+			rsrp=$(read_rsrp)
+			if [ -n "$rsrp" ] && [ "$rsrp" -lt "$thr" ]; then
+				weak=$((weak + 1))
+				[ "$weak" -ge 3 ] && reason="信号过弱(RSRP $rsrp 低于阈值 $thr)"
+			else
+				weak=0
+			fi
+		fi
+	fi
+
+	if [ -z "$reason" ]; then write_state "正常监测" "$cur" "$down"; [ "$CYCLE" = "0" ] && exit 0; continue; fi
+
+	if [ "$last_switch" -gt 0 ] && [ $((now - last_switch)) -lt "$MIN_GAP" ]; then
+		write_state "已触发($reason), 冷却中" "$cur" "$down"; [ "$CYCLE" = "0" ] && exit 0; continue
+	fi
+	if [ "$SW_CNT" -ge "$MAX_PER_HOUR" ]; then
+		log "一小时内已自动切卡 $SW_CNT 次, 停止自动切换, 请人工检查($reason)"
+		write_state "已达每小时上限, 停手" "$cur" "$down"; [ "$CYCLE" = "0" ] && exit 0; continue
+	fi
+	if switch_from "$cur" "$reason"; then
+		down=0; simerr=0; weak=0
+		grace_until=$(( $(date +%s) + GRACE )); grace_msg="切卡后观察中"
+	else
+		down=0; simerr=0; weak=0; last_switch=$(date +%s)
+		write_state "无可切换的卡槽" "$cur" 0
+	fi
+	[ "$CYCLE" = "0" ] && exit 0
+done

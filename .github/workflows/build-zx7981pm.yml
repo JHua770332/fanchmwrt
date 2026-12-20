@@ -9,6 +9,7 @@ on:
       - 'target/linux/mediatek/image/filogic.mk'
       - 'target/linux/mediatek/patches-6.12/970-usb-serial-option-add-5g-modem-ids.patch'
       - 'target/linux/mediatek/filogic/base-files/**'
+      - 'package/fcm/luci-theme-fanchmwrt/**'
       - '.github/workflows/build-zx7981pm.yml'
 
 permissions:

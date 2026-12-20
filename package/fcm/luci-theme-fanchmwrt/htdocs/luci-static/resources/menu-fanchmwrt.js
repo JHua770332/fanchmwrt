@@ -18,13 +18,17 @@ return baseclass.extend({
 		'fwx_games': 'fwx_games',
 		'fwx_cloud_service': 'fwx_cloud_service',
 		'fwx_ac': 'fwx_ac',
-		'modem': 'fwx_network'
+		'modem': 'fwx_tower',
+		'qmodem': 'fwx_chip'
 	},
 	defaultIcon: 'default',
 	menuTitle(child) {
 		// QModem 的 admin/modem 菜单在界面统一显示为 "蜂窝设置"
 		if (child && child.name === 'modem')
 			return '蜂窝设置';
+		// 蜂窝设置下的 QModem 子菜单显示为 "模组管理"
+		if (child && child.name === 'qmodem')
+			return '模组管理';
 		return _(child.title);
 	},
 	__init__() {
@@ -366,8 +370,13 @@ return baseclass.extend({
 				classes.push(has_submenu ? 'current_group' : 'active');
 				if (has_submenu) classes.push('open');
 			}
+			let iconClass = '';
+			if (level === 0)
+				iconClass = 'menu-icon-' + (this.menuIcons[child.name] || this.defaultIcon);
+			else if (this.menuIcons[child.name])
+				iconClass = 'menu-icon-' + this.menuIcons[child.name];
 			const link = E('a', {
-				'class': (has_submenu ? 'menu ' : '') + (level === 0 ? 'menu-icon-' + (this.menuIcons[child.name] || this.defaultIcon) : ''),
+				'class': [(has_submenu ? 'menu' : ''), iconClass].filter(Boolean).join(' '),
 				'href': has_submenu ? '#' : L.url(url, child.name)
 			}, [this.menuTitle(child)]);
 			const li = E('li', { 'class': classes.join(' ') }, has_submenu ? [link, submenu] : [link]);

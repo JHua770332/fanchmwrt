@@ -1,0 +1,124 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# ZX7981PM 双卡槽 / SIM 卡设置 / 模组 Web UI 默认配置 (幂等)
+#
+#   1. /etc/config/zx7981pm_sim 默认配置
+#      config main 'main'
+#          option simsel      '0'      当前卡槽: 0=卡槽1, 1=卡槽2
+#          option simauto     '0'      自动切卡开关
+#          option simauto_down '4'     掉线 N 个周期(15s/周期)后切卡
+#          option simauto_s0  '1'      卡槽1 参与自动切换
+#          option simauto_s1  '1'      卡槽2 参与自动切换
+#          option simauto_sig0 ''      卡槽1 RSRP 阈值 (空=不启用)
+#          option simauto_sig1 ''      卡槽2 RSRP 阈值
+#          option simcfg_roam_0/1      漫游: ''=不改 0=关 1=开
+#          option simcfg_n79_0/1       n79:  ''=不改 0=屏蔽 1=允许
+#          option simcfg_ft_0/1        定时锁频开关: '0'/'1'
+#          option simcfg_ftband_0/1    定时锁频 NR 频段 (如 '41 78')
+#          option simcfg_ftstart_0/1   开始 HH:MM (默认 07:00)
+#          option simcfg_ftend_0/1     结束 HH:MM (默认 23:30)
+#          option sim_gpio_s0/s1       5gsim GPIO 输出值 (默认 1/0)
+#          option sim_qslot_s0/s1      模组 AT+QUIMSLOT 值 (默认 1/1)
+#      注意: 新版 uci CLI 对不存在的配置文件直接 `uci set` 会报错, 首次创建直接写文件。
+#
+#   2. 给 network.lan 增加 192.168.101.1/24 别名地址 (模组 Web UI 管理地址)
+#
+#   3. 给 firewall 增加 include 'zx7981pm_modemweb' (fw4 script include)
+#
+#   4. 每分钟 cron 调用 zx7981pm-simcfg tick; 启用 zx7981pm-simauto 守护
+#
+# 配置文件在 /etc/config/ 下, sysupgrade 时由 base-files 的 keep.d 自动保留。
+
+. /lib/functions/uci-defaults.sh
+
+board=$(board_name)
+[ "$board" = "zhixin,zx7981pm" ] || exit 0
+
+# ---------------- 1) /etc/config/zx7981pm_sim ----------------
+if [ ! -f /etc/config/zx7981pm_sim ]; then
+	cat > /etc/config/zx7981pm_sim <<'EOF'
+config main 'main'
+	option simsel '0'
+	option simauto '0'
+	option simauto_down '4'
+	option simauto_s0 '1'
+	option simauto_s1 '1'
+	option simauto_sig0 ''
+	option simauto_sig1 ''
+	option simcfg_roam_0 ''
+	option simcfg_roam_1 ''
+	option simcfg_n79_0 ''
+	option simcfg_n79_1 ''
+	option simcfg_ft_0 '0'
+	option simcfg_ft_1 '0'
+	option simcfg_ftband_0 ''
+	option simcfg_ftband_1 ''
+	option simcfg_ftstart_0 '07:00'
+	option simcfg_ftstart_1 '07:00'
+	option simcfg_ftend_0 '23:30'
+	option simcfg_ftend_1 '23:30'
+	option sim_gpio_s0 '1'
+	option sim_gpio_s1 '0'
+	option sim_qslot_s0 '1'
+	option sim_qslot_s1 '1'
+EOF
+	logger -t zx7981pm-sim "default zx7981pm_sim config created"
+fi
+
+# 确保关键默认项存在 (老配置升级补齐)
+uci -q get zx7981pm_sim.main >/dev/null 2>&1 || {
+	uci -q set zx7981pm_sim.main=main
+}
+for kv in simsel=0 simauto=0 simauto_down=4 simauto_s0=1 simauto_s1=1 \
+	sim_gpio_s0=1 sim_gpio_s1=0 sim_qslot_s0=1 sim_qslot_s1=1 \
+	simcfg_ft_0=0 simcfg_ft_1=0 simcfg_ftstart_0=07:00 simcfg_ftstart_1=07:00 \
+	simcfg_ftend_0=23:30 simcfg_ftend_1=23:30; do
+	k=${kv%%=*}; v=${kv#*=}
+	uci -q get "zx7981pm_sim.main.$k" >/dev/null 2>&1 || uci -q set "zx7981pm_sim.main.$k=$v"
+done
+uci -q commit zx7981pm_sim
+
+# ---------------- 2) network.lan 增加 192.168.101.1/24 别名 ----------------
+if ! uci -q get network.lan.ipaddr | grep -q '192\.168\.101\.1'; then
+	uci add_list network.lan.ipaddr='192.168.101.1/24'
+	uci commit network
+	logger -t zx7981pm-sim "added 192.168.101.1/24 to network.lan"
+fi
+
+# ---------------- 3) firewall include: zx7981pm_modemweb ----------------
+if [ -f /etc/firewall.d/zx7981pm_modemweb ]; then
+	chmod 0755 /etc/firewall.d/zx7981pm_modemweb 2>/dev/null
+fi
+if [ "$(uci -q get firewall.zx7981pm_modemweb)" != "include" ]; then
+	uci -q delete firewall.zx7981pm_modemweb
+	uci -q set firewall.zx7981pm_modemweb=include
+	uci -q set firewall.zx7981pm_modemweb.type='script'
+	uci -q set firewall.zx7981pm_modemweb.path='/etc/firewall.d/zx7981pm_modemweb'
+	uci -q set firewall.zx7981pm_modemweb.enabled='1'
+	uci -q set firewall.zx7981pm_modemweb.fw4_compatible='1'
+	uci commit firewall
+	logger -t zx7981pm-sim "added firewall include zx7981pm_modemweb"
+fi
+
+# 立即应用一次 (uci-defaults 在开机 early 阶段跑, firewall 可能还没起; 这里直接执行脚本即可,
+# 脚本幂等, 不会破坏 fw4 规则集)
+if [ -x /etc/firewall.d/zx7981pm_modemweb ]; then
+	/etc/firewall.d/zx7981pm_modemweb >/dev/null 2>&1
+fi
+
+# ---------------- 4) cron + simauto 服务 ----------------
+mkdir -p /etc/crontabs
+if [ -f /etc/crontabs/root ]; then
+	grep -q 'zx7981pm-simcfg tick' /etc/crontabs/root || \
+		echo '* * * * * /usr/bin/zx7981pm-simcfg tick >/dev/null 2>&1' >> /etc/crontabs/root
+else
+	echo '* * * * * /usr/bin/zx7981pm-simcfg tick >/dev/null 2>&1' > /etc/crontabs/root
+fi
+/etc/init.d/cron enable >/dev/null 2>&1
+/etc/init.d/cron restart >/dev/null 2>&1 || /etc/init.d/cron reload >/dev/null 2>&1
+
+[ -x /usr/bin/zx7981pm-simauto ] && chmod 0755 /usr/bin/zx7981pm-simauto 2>/dev/null
+/etc/init.d/zx7981pm-simauto enable >/dev/null 2>&1
+
+exit 0

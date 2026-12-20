@@ -1,0 +1,344 @@
+-- SPDX-License-Identifier: GPL-2.0-or-later
+--
+-- ZX7981PM 双卡槽 / SIM 卡设置 / 模组 Web UI 控制 (蜂窝设置 -> 卡槽/UI, WEB界面)
+--
+-- 页面:
+--   admin/modem/simslot   卡槽/UI   (模组信息 + 卡槽选择 + 自动切卡 + SIM 卡设置 + 日志)
+--   admin/modem/webui     WEB界面   (模组自带 Web UI: http://192.168.101.1)
+-- 接口 (leaf, 不在菜单显示):
+--   admin/modem/simslot_status  call  api_status   状态/配置/自动切卡/SIM设置 汇总 JSON
+--   admin/modem/simslot_logs    call  api_logs     日志尾部
+--   admin/modem/simslot_set     post  api_simset   切换卡槽 (POST + token, 由 post() 入口强制)
+--   admin/modem/simslot_auto    post  api_autosave 保存自动切卡设置
+--   admin/modem/simslot_cfg     post  api_cfgsave  保存当前卡槽的 SIM 卡设置 (漫游/n79/定时锁频)
+
+module("luci.controller.zx7981pm_modem", package.seeall)
+
+local http = require "luci.http"
+local json = require "luci.jsonc"
+local util = require "luci.util"
+local fs   = require "nixio.fs"
+
+local SIM_CFG = "zx7981pm_sim"
+local SIM_SEC = "main"
+local SIMSTAT = "/usr/bin/zx7981pm-simstat"
+local SIMSWITCH = "/usr/bin/zx7981pm-simswitch"
+local SIMCFG_BIN = "/usr/bin/zx7981pm-simcfg"
+local AUTO_JSON = "/tmp/zx7981pm-simauto.json"
+local CFG_JSON  = "/tmp/zx7981pm-simcfg.json"
+local AUTO_LOG  = "/tmp/zx7981pm-simauto.log"
+local CFG_LOG   = "/tmp/zx7981pm-simcfg.log"
+local SIM_LOG   = "/tmp/zx7981pm-sim.log"
+
+function index()
+	entry({"admin", "modem", "simslot"}, template("zx7981pm_modem/simslot"), "卡槽/UI", 90).dependent = true
+	entry({"admin", "modem", "webui"}, template("zx7981pm_modem/webui"), "WEB界面", 92).dependent = true
+	entry({"admin", "modem", "simslot_status"}, call("api_status"), nil).leaf = true
+	entry({"admin", "modem", "simslot_logs"}, call("api_logs"), nil).leaf = true
+	entry({"admin", "modem", "simslot_set"}, post("api_simset"), nil).leaf = true
+	entry({"admin", "modem", "simslot_auto"}, post("api_autosave"), nil).leaf = true
+	entry({"admin", "modem", "simslot_cfg"}, post("api_cfgsave"), nil).leaf = true
+end
+
+-- ---------------------------------------------------------------------------
+local function reply(tbl)
+	http.prepare_content("application/json")
+	http.write(json.stringify(tbl))
+end
+
+local function reply_error(msg)
+	reply({ ok = false, error = msg })
+end
+
+local function read_json_file(path)
+	local raw = fs.readfile(path)
+	if not raw or raw == "" then return nil end
+	local obj = json.parse(raw)
+	if type(obj) ~= "table" then return nil end
+	return obj
+end
+
+local function read_tail(path, lines, maxbytes)
+	if not fs.access(path) then return "" end
+	local out = util.exec("tail -n " .. tostring(lines) .. " " .. path .. " 2>/dev/null") or ""
+	if #out > (maxbytes or 8192) then
+		out = out:sub(-(maxbytes or 8192))
+	end
+	return out
+end
+
+-- 确保 /etc/config/zx7981pm_sim 存在 (新版 uci 对不存在的配置文件 set 会失败)
+local function ensure_config()
+	local path = "/etc/config/" .. SIM_CFG
+	if not fs.access(path) then
+		fs.writefile(path, "config main 'main'\n\toption simsel '0'\n\toption simauto '0'\n\toption simauto_down '4'\n\toption simauto_s0 '1'\n\toption simauto_s1 '1'\n\toption sim_gpio_s0 '1'\n\toption sim_gpio_s1 '0'\n\toption sim_qslot_s0 '1'\n\toption sim_qslot_s1 '1'\n")
+	end
+	local uci = require("luci.model.uci").cursor()
+	if not uci:get(SIM_CFG, SIM_SEC) then
+		uci:set(SIM_CFG, SIM_SEC, "main")
+	end
+	return uci
+end
+
+local function norm_slot(v)
+	if v == "1" or v == 1 then return "1" end
+	return "0"
+end
+
+-- 模组信息: 从 QModem 配置 + lsusb 读取
+local function read_modem_info()
+	local uci = require("luci.model.uci").cursor()
+	local info = {
+		name = uci:get("qmodem", "@modem-device[0]", "name") or "",
+		manufacturer = uci:get("qmodem", "@modem-device[0]", "manufacturer") or "",
+		network = uci:get("qmodem", "@modem-device[0]", "network") or "usb0",
+		at_port = uci:get("qmodem", "@modem-device[0]", "at_port") or "",
+		present = false,
+		vidpid = "",
+		usb = "",
+	}
+	local ls = util.exec("lsusb 2>/dev/null") or ""
+	local line = ls:match("([^\r\n]*2c7c:[0-9a-fA-F]+[^\r\n]*)")
+	if not line then
+		-- 其它常见 5G 模组 VID
+		line = ls:match("([^\r\n]*0e8d:[0-9a-fA-F]+[^\r\n]*)")
+	end
+	if line then
+		info.present = true
+		local vid, pid = line:match("ID ([0-9a-fA-F]+:[0-9a-fA-F]+)")
+		info.vidpid = vid or ""
+		local desc = line:match("ID %S+%s+(.*)$")
+		info.usb = (desc or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	end
+	return info
+end
+
+-- 汇总配置项
+local function read_cfg(uci)
+	local cfg = { slots = {}, simcfg = {} }
+	cfg.simsel = norm_slot(uci:get(SIM_CFG, SIM_SEC, "simsel"))
+	cfg.simauto = uci:get(SIM_CFG, SIM_SEC, "simauto") or "0"
+	cfg.simauto_down = tonumber(uci:get(SIM_CFG, SIM_SEC, "simauto_down") or "") or 4
+	cfg.simauto_s0 = uci:get(SIM_CFG, SIM_SEC, "simauto_s0") or "1"
+	cfg.simauto_s1 = uci:get(SIM_CFG, SIM_SEC, "simauto_s1") or "1"
+	cfg.simauto_sig0 = uci:get(SIM_CFG, SIM_SEC, "simauto_sig0") or ""
+	cfg.simauto_sig1 = uci:get(SIM_CFG, SIM_SEC, "simauto_sig1") or ""
+	cfg.sim_gpio_s0 = uci:get(SIM_CFG, SIM_SEC, "sim_gpio_s0") or "1"
+	cfg.sim_gpio_s1 = uci:get(SIM_CFG, SIM_SEC, "sim_gpio_s1") or "0"
+	for _, n in ipairs({ "0", "1" }) do
+		cfg.simcfg[n] = {
+			roam = uci:get(SIM_CFG, SIM_SEC, "simcfg_roam_" .. n) or "",
+			n79 = uci:get(SIM_CFG, SIM_SEC, "simcfg_n79_" .. n) or "",
+			ft = uci:get(SIM_CFG, SIM_SEC, "simcfg_ft_" .. n) or "0",
+			ftband = uci:get(SIM_CFG, SIM_SEC, "simcfg_ftband_" .. n) or "",
+			ftstart = uci:get(SIM_CFG, SIM_SEC, "simcfg_ftstart_" .. n) or "07:00",
+			ftend = uci:get(SIM_CFG, SIM_SEC, "simcfg_ftend_" .. n) or "23:30",
+		}
+	end
+	return cfg
+end
+
+-- ---------------------------------------------------------------------------
+-- GET admin/modem/simslot_status
+function api_status()
+	local out = util.exec(SIMSTAT .. " 2>/dev/null") or ""
+	local stat = nil
+	if out:match("^%s*{") then
+		stat = json.parse(out)
+	end
+	if type(stat) ~= "table" then
+		stat = { busy = 0, code = "", text = "状态接口无响应", slot = "", slotval = "", iccid = "", run = 0 }
+	end
+
+	local uci = require("luci.model.uci").cursor()
+	local cfg = read_cfg(uci)
+
+	-- simauto 开关未开时状态文件会被守护删掉, 这里显式给 enabled=0
+	local auto_state = read_json_file(AUTO_JSON)
+	if cfg.simauto ~= "1" then
+		auto_state = nil
+	end
+	local cfg_state = read_json_file(CFG_JSON)
+
+	local sys_year = tonumber((util.exec("date +%Y 2>/dev/null") or ""):match("%d%d%d%d")) or 0
+	local upraw = fs.readfile("/proc/uptime") or ""
+	local uptime = tonumber(upraw:match("^(%d+)")) or 0
+
+	reply({
+		ok = true,
+		stat = stat,
+		cfg = cfg,
+		auto = auto_state,
+		simcfg = cfg_state,
+		modem = read_modem_info(),
+		sys = { year = sys_year, uptime = uptime },
+	})
+end
+
+-- GET admin/modem/simslot_logs
+function api_logs()
+	reply({
+		ok = true,
+		auto = read_tail(AUTO_LOG, 30, 8192),
+		simcfg = read_tail(CFG_LOG, 30, 8192),
+		sim = read_tail(SIM_LOG, 30, 8192),
+	})
+end
+
+-- POST admin/modem/simslot_set  slot=0|1
+function api_simset()
+	local slot = http.formvalue("slot")
+	if slot ~= "0" and slot ~= "1" then
+		reply_error("卡槽参数无效")
+		return
+	end
+
+	local uci = ensure_config()
+	local cur = norm_slot(uci:get(SIM_CFG, SIM_SEC, "simsel"))
+	if cur == slot then
+		reply({ ok = true, noop = true, current = cur })
+		return
+	end
+
+	uci:set(SIM_CFG, SIM_SEC, "simsel", slot)
+	local ok, err = uci:commit(SIM_CFG)
+	if ok == false then
+		reply_error("保存配置失败: " .. tostring(err or ""))
+		return
+	end
+	-- 清掉状态缓存, 避免切卡完成前页面显示旧卡信息
+	os.remove("/tmp/zx7981pm-simstat.cache")
+	-- 后台切卡 (GPIO + AT+CFUN 重读卡), 脚本自持 /tmp/zx7981pm-sim.lock, 前端轮询 busy
+	os.execute(SIMSWITCH .. " " .. slot .. " >/dev/null 2>&1 &")
+	reply({ ok = true, current = slot })
+end
+
+-- POST admin/modem/simslot_auto
+function api_autosave()
+	local simauto = http.formvalue("simauto")
+	local down = tonumber(http.formvalue("simauto_down"))
+	local s0 = http.formvalue("simauto_s0")
+	local s1 = http.formvalue("simauto_s1")
+	local sig0 = http.formvalue("simauto_sig0")
+	local sig1 = http.formvalue("simauto_sig1")
+
+	if simauto ~= "0" and simauto ~= "1" then
+		reply_error("自动切卡开关参数无效")
+		return
+	end
+	if not down or down ~= math.floor(down) or down < 2 or down > 20 then
+		reply_error("掉线切卡周期必须在 2~20 之间")
+		return
+	end
+	if (s0 ~= "0" and s0 ~= "1") or (s1 ~= "0" and s1 ~= "1") then
+		reply_error("参与切卡的卡槽参数无效")
+		return
+	end
+	local function check_sig(v, label)
+		if v == nil then v = "" end
+		if v == "" then return "" end
+		local n = tonumber(v)
+		if not n or n ~= math.floor(n) or n < -140 or n > -40 then
+			reply_error(label .. " 信号阈值必须是 -140 ~ -40 的整数, 留空表示不启用")
+			return nil
+		end
+		return tostring(n)
+	end
+	sig0 = check_sig(sig0, "卡槽1")
+	if sig0 == nil then return end
+	sig1 = check_sig(sig1, "卡槽2")
+	if sig1 == nil then return end
+
+	local uci = ensure_config()
+	uci:set(SIM_CFG, SIM_SEC, "simauto", simauto)
+	uci:set(SIM_CFG, SIM_SEC, "simauto_down", tostring(down))
+	uci:set(SIM_CFG, SIM_SEC, "simauto_s0", s0)
+	uci:set(SIM_CFG, SIM_SEC, "simauto_s1", s1)
+	uci:set(SIM_CFG, SIM_SEC, "simauto_sig0", sig0)
+	uci:set(SIM_CFG, SIM_SEC, "simauto_sig1", sig1)
+	local ok, err = uci:commit(SIM_CFG)
+	if ok == false then
+		reply_error("保存配置失败: " .. tostring(err or ""))
+		return
+	end
+	-- 守护进程每周期自己读 uci, 只需确保在跑
+	os.execute("/etc/init.d/zx7981pm-simauto reload >/dev/null 2>&1 &")
+	reply({ ok = true })
+end
+
+-- 规范化频段输入: "41, 78;n79" -> "41 78 79" (去重, 1~299)
+local function norm_bands(str)
+	local seen, out = {}, {}
+	for b in tostring(str or ""):gsub("[nN,;:]+", " "):gmatch("%d+") do
+		local v = tonumber(b)
+		if v and v >= 1 and v <= 299 and not seen[v] then
+			seen[v] = true
+			out[#out + 1] = tostring(v)
+		end
+	end
+	return table.concat(out, " ")
+end
+
+local function valid_hm(v)
+	if type(v) ~= "string" then return false end
+	local h, m = v:match("^(%d%d?):(%d%d)$")
+	if not h or not m then return false end
+	h, m = tonumber(h), tonumber(m)
+	return h ~= nil and h >= 0 and h <= 23 and m >= 0 and m <= 59
+end
+
+-- POST admin/modem/simslot_cfg  slot, roam, n79, ft, ftband, ftstart, ftend
+function api_cfgsave()
+	local slot = http.formvalue("slot")
+	if slot ~= "0" and slot ~= "1" then
+		reply_error("卡槽参数无效")
+		return
+	end
+	local roam = http.formvalue("roam") or ""
+	local n79 = http.formvalue("n79") or ""
+	local ft = http.formvalue("ft") or "0"
+	local ftband = http.formvalue("ftband") or ""
+	local ftstart = http.formvalue("ftstart") or "07:00"
+	local ftend = http.formvalue("ftend") or "23:30"
+
+	if roam ~= "" and roam ~= "0" and roam ~= "1" then
+		reply_error("漫游参数无效")
+		return
+	end
+	if n79 ~= "" and n79 ~= "0" and n79 ~= "1" then
+		reply_error("n79 参数无效")
+		return
+	end
+	if ft ~= "0" and ft ~= "1" then
+		reply_error("定时锁频开关参数无效")
+		return
+	end
+	ftband = norm_bands(ftband)
+	if ft == "1" then
+		if ftband == "" then
+			reply_error("开启定时锁频时必须填写合法 NR 频段 (1~299, 如 41 78)")
+			return
+		end
+		if not valid_hm(ftstart) then ftstart = "07:00" end
+		if not valid_hm(ftend) then ftend = "23:30" end
+	else
+		if not valid_hm(ftstart) then ftstart = "07:00" end
+		if not valid_hm(ftend) then ftend = "23:30" end
+	end
+
+	local uci = ensure_config()
+	uci:set(SIM_CFG, SIM_SEC, "simcfg_roam_" .. slot, roam)
+	uci:set(SIM_CFG, SIM_SEC, "simcfg_n79_" .. slot, n79)
+	uci:set(SIM_CFG, SIM_SEC, "simcfg_ft_" .. slot, ft)
+	uci:set(SIM_CFG, SIM_SEC, "simcfg_ftband_" .. slot, ftband)
+	uci:set(SIM_CFG, SIM_SEC, "simcfg_ftstart_" .. slot, ftstart)
+	uci:set(SIM_CFG, SIM_SEC, "simcfg_ftend_" .. slot, ftend)
+	local ok, err = uci:commit(SIM_CFG)
+	if ok == false then
+		reply_error("保存配置失败: " .. tostring(err or ""))
+		return
+	end
+	-- 立即下发一次 (脚本自持锁, 后台运行)
+	os.execute(SIMCFG_BIN .. " apply >/dev/null 2>&1 &")
+	reply({ ok = true })
+end

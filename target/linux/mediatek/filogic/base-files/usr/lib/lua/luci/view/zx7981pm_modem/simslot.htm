@@ -1,0 +1,877 @@
+<%+header%>
+<% local json = require "luci.jsonc" %>
+<link rel="stylesheet" href="<%=resource%>/css/common.css?v=1.0">
+<script src="<%=resource%>/jquery-3.7.1.min.js?v=1.0"></script>
+<script src="<%=resource%>/common.js?v=1.0"></script>
+<style>
+.sim-desc { margin:0 0 14px; line-height:1.7; }
+.sim-sub { font-size:14px; font-weight:600; margin:0 0 10px; }
+.sim-hint { color:#6b7280; font-size:12px; margin:-4px 0 12px; line-height:1.6; }
+[data-darkmode="true"] .sim-hint { color:silver; }
+.sim-divider { border:none; border-top:1px solid rgba(128,128,128,.25); margin:14px 0; }
+.sim-actions { display:flex; justify-content:flex-end; align-items:center; gap:8px; }
+.sim-busy { display:none; margin:0 0 12px; padding:8px 12px; border-radius:6px; background:rgba(40,133,232,.12); color:#2885e8; font-size:13px; }
+.sim-busy.show { display:block; }
+.sim-warn { display:none; margin:0 0 12px; padding:8px 12px; border-radius:6px; background:rgba(245,158,11,.12); color:#b45309; font-size:13px; }
+.sim-warn.show { display:block; }
+[data-darkmode="true"] .sim-warn { color:#fbbf24; }
+.sim-err { color:#f87171; }
+.sim-ok { color:#10b981; }
+.hero-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px 22px; }
+.kv-k { font-size:12px; color:#6b7280; margin-bottom:2px; }
+[data-darkmode="true"] .kv-k { color:silver; }
+.kv-v { font-size:14px; word-break:break-all; font-variant-numeric:tabular-nums; }
+.sim-badge { display:inline-block; padding:1px 7px; border-radius:10px; font-size:11px; background:rgba(128,128,128,.18); margin-left:6px; vertical-align:1px; }
+.sim-badge.on { background:rgba(16,185,129,.18); color:#10b981; }
+.sim-badge.warn { background:rgba(245,158,11,.18); color:#b45309; }
+.slot-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin-bottom:12px; }
+.slot-card { position:relative; text-align:left; border:1px solid rgba(128,128,128,.35); background:transparent; color:inherit; border-radius:8px; padding:12px 14px; cursor:pointer; transition:border-color .15s, box-shadow .15s, background .15s; }
+.slot-card:hover { border-color:#2885e8; }
+.slot-card.active { border-color:#10b981; box-shadow:0 0 0 1px #10b981 inset; }
+.slot-card.pending { border-color:#2885e8; box-shadow:0 0 0 1px #2885e8 inset; background:rgba(40,133,232,.06); }
+.slot-card.disabled { opacity:.55; cursor:not-allowed; }
+.slot-name { font-size:15px; font-weight:600; }
+.slot-sub { font-size:12px; color:#6b7280; margin-top:4px; }
+[data-darkmode="true"] .slot-sub { color:silver; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; margin:10px 0 12px; }
+.tile { border:1px solid rgba(128,128,128,.25); border-radius:8px; padding:8px 10px; }
+.tile-k { font-size:12px; color:#6b7280; }
+[data-darkmode="true"] .tile-k { color:silver; }
+.tile-v { font-size:13px; font-weight:600; margin-top:3px; word-break:break-all; }
+.seg { display:inline-flex; border:1px solid rgba(128,128,128,.4); border-radius:6px; overflow:hidden; flex-wrap:wrap; }
+.seg-btn { border:none; background:transparent; color:inherit; padding:6px 14px; font-size:13px; cursor:pointer; border-right:1px solid rgba(128,128,128,.3); }
+.seg-btn:last-child { border-right:none; }
+.seg-btn.active { background:#10b981; color:#fff; }
+.seg-desc { font-size:12px; color:#6b7280; margin:6px 0 12px; line-height:1.6; }
+[data-darkmode="true"] .seg-desc { color:silver; }
+.chips { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
+.chip { border:1px solid rgba(128,128,128,.4); background:transparent; color:inherit; border-radius:14px; padding:2px 10px; font-size:12px; cursor:pointer; }
+.chip.active { border-color:#10b981; background:rgba(16,185,129,.16); color:#10b981; }
+.logbox { margin-top:8px; }
+.logbox summary { cursor:pointer; font-size:13px; color:#6b7280; }
+[data-darkmode="true"] .logbox summary { color:silver; }
+.logbox pre { margin:8px 0 0; padding:8px 10px; max-height:220px; overflow:auto; font-size:12px; line-height:1.5; white-space:pre-wrap; word-break:break-all; background:rgba(128,128,128,.1); border-radius:6px; }
+.web-url { font-family:monospace; font-size:15px; font-weight:600; }
+.switch input:disabled + .slider { opacity:.55; cursor:not-allowed; }
+.wform-row { margin-bottom:10px; }
+.wform-row .form-label { width:140px; }
+.wform-row input[type="text"], .wform-row input[type="time"], .wform-row select { width:360px; max-width:100%; }
+.sim-ft-off .ft-dim { opacity:.5; }
+</style>
+
+<!-- 1. 模组信息 -->
+<div class="fwx-form-card">
+  <div class="form-title">卡槽 / UI</div>
+  <div class="form-desc sim-desc">实时查看模组与 SIM 卡状态，切换两个 SIM 卡槽，设置自动切卡与每张卡的漫游、5G 频段（n79 / 定时锁频）。</div>
+  <div class="sim-busy" id="sim-busy">正在切换卡槽，请稍候…</div>
+  <div class="hero-grid">
+    <div><div class="kv-k">模组</div><div class="kv-v" id="mod-name">--</div></div>
+    <div><div class="kv-k">蜂窝接口 / AT 口</div><div class="kv-v" id="mod-port">--</div></div>
+    <div><div class="kv-k">SIM 状态</div><div class="kv-v" id="sim-text">--</div></div>
+    <div><div class="kv-k">联网状态</div><div class="kv-v" id="sim-run">--</div></div>
+    <div><div class="kv-k">运营商</div><div class="kv-v" id="sim-op">--</div></div>
+    <div><div class="kv-k">当前卡槽</div><div class="kv-v" id="sim-slot">--</div></div>
+    <div><div class="kv-k">ICCID</div><div class="kv-v" id="sim-iccid">--</div></div>
+    <div><div class="kv-k">IMEI</div><div class="kv-v" id="sim-imei">--</div></div>
+    <div><div class="kv-k">IMSI</div><div class="kv-v" id="sim-imsi">--</div></div>
+    <div><div class="kv-k">网络制式</div><div class="kv-v" id="sim-rat">--</div></div>
+    <div><div class="kv-k">频段 / 带宽</div><div class="kv-v" id="sim-band">--</div></div>
+    <div><div class="kv-k">小区 (ARFCN / PCI)</div><div class="kv-v" id="sim-cell">--</div></div>
+    <div><div class="kv-k">信号 RSRP</div><div class="kv-v" id="sim-rsrp">--</div></div>
+    <div><div class="kv-k">RSRQ</div><div class="kv-v" id="sim-rsrq">--</div></div>
+    <div><div class="kv-k">SINR</div><div class="kv-v" id="sim-sinr">--</div></div>
+    <div><div class="kv-k">状态更新时间</div><div class="kv-v" id="sim-ts">--</div></div>
+  </div>
+  <details class="logbox">
+    <summary>切卡日志</summary>
+    <pre id="log-sim">（暂无）</pre>
+  </details>
+</div>
+
+<!-- 2. 卡槽选择 -->
+<div class="fwx-form-card">
+  <div class="sim-sub">卡槽选择</div>
+  <div class="sim-hint">选择要使用的 SIM 卡槽后点「保存并应用」。切卡通过 5gsim GPIO 切换硬件卡槽并让模组重新读卡，约 15~40 秒完成，期间蜂窝网络会短暂断开。</div>
+  <div class="slot-grid">
+    <button type="button" class="slot-card" id="slot-card-0">
+      <div class="slot-name">卡槽 1 (SIM1<span class="sim-badge" id="slot-badge-0">当前</span>)</div>
+      <div class="slot-sub" id="slot-sub-0">5gsim GPIO --</div>
+    </button>
+    <button type="button" class="slot-card" id="slot-card-1">
+      <div class="slot-name">卡槽 2 (SIM2<span class="sim-badge" id="slot-badge-1">当前</span>)</div>
+      <div class="slot-sub" id="slot-sub-1">5gsim GPIO --</div>
+    </button>
+  </div>
+  <div class="sim-actions">
+    <span class="status-tip" id="slot-tip" style="margin-right:auto"></span>
+    <button class="btn" id="slot-save" type="button">保存并应用</button>
+  </div>
+</div>
+
+<!-- 3. 自动切卡 -->
+<div class="fwx-form-card">
+  <div class="sim-sub">自动切卡</div>
+  <div class="form-desc sim-desc">当前卡槽掉线、没卡或信号持续过弱时，自动换到另一张卡，并在保密期内持续监测。</div>
+
+  <div class="wform-row form-row">
+    <label class="form-label" for="auto-en">自动切卡</label>
+    <label class="switch">
+      <input type="checkbox" id="auto-en">
+      <span class="slider"></span>
+    </label>
+  </div>
+  <div class="sim-hint">关闭后不再自动切换卡槽（仍会继续监测并显示状态）。</div>
+
+  <div class="wform-row form-row">
+    <label class="form-label" for="auto-down">掉线判定周期</label>
+    <div style="flex:1">
+      <select id="auto-down" class="input-short">
+        <option value="2">30 秒（2 个周期）</option>
+        <option value="3">45 秒（3 个周期）</option>
+        <option value="4">1 分钟（4 个周期）</option>
+        <option value="6">1.5 分钟（6 个周期）</option>
+        <option value="8">2 分钟（8 个周期）</option>
+        <option value="12">3 分钟（12 个周期）</option>
+      </select>
+    </div>
+  </div>
+  <div class="sim-hint">每个周期 15 秒。连续这么多个周期检测到蜂窝线路不通就切到另一张卡。</div>
+
+  <div class="wform-row form-row">
+    <span class="form-label">参与自动切卡</span>
+    <div style="flex:1; display:flex; gap:24px; flex-wrap:wrap">
+      <label class="switch"><input type="checkbox" id="auto-s0"><span class="slider"></span></label><span style="margin-left:-16px">卡槽 1</span>
+      <label class="switch"><input type="checkbox" id="auto-s1"><span class="slider"></span></label><span style="margin-left:-16px">卡槽 2</span>
+    </div>
+  </div>
+  <div class="sim-hint">只在这两张被勾选的卡槽之间轮换；至少要勾选两张，否则不会被换走。取消勾选当前卡槽会立即换到另一张。</div>
+
+  <div class="wform-row form-row">
+    <label class="form-label" for="auto-sig0">卡槽 1 信号阈值</label>
+    <div style="flex:1">
+      <select id="auto-sig0" class="input-short">
+        <option value="">不检测</option>
+        <option value="-100">-100 dBm</option>
+        <option value="-105">-105 dBm</option>
+        <option value="-110">-110 dBm</option>
+        <option value="-115">-115 dBm</option>
+        <option value="-120">-120 dBm</option>
+      </select>
+    </div>
+  </div>
+  <div class="wform-row form-row">
+    <label class="form-label" for="auto-sig1">卡槽 2 信号阈值</label>
+    <div style="flex:1">
+      <select id="auto-sig1" class="input-short">
+        <option value="">不检测</option>
+        <option value="-100">-100 dBm</option>
+        <option value="-105">-105 dBm</option>
+        <option value="-110">-110 dBm</option>
+        <option value="-115">-115 dBm</option>
+        <option value="-120">-120 dBm</option>
+      </select>
+    </div>
+  </div>
+  <div class="sim-hint">RSRP 连续 3 个周期低于该阈值时切到另一张卡；选「不检测」表示不按信号强弱切换。阈值只能填 -140 ~ -40 的整数。</div>
+
+  <div class="tiles">
+    <div class="tile"><div class="tile-k">运行状态</div><div class="tile-v" id="auto-state">--</div></div>
+    <div class="tile"><div class="tile-k">现在用的卡</div><div class="tile-v" id="auto-cur">--</div></div>
+    <div class="tile"><div class="tile-k">掉线观察</div><div class="tile-v" id="auto-down-cnt">--</div></div>
+    <div class="tile"><div class="tile-k">近 1 小时已切换</div><div class="tile-v" id="auto-cnt">--</div></div>
+    <div class="tile"><div class="tile-k">最近一次切换</div><div class="tile-v" id="auto-last">--</div></div>
+  </div>
+
+  <details class="logbox">
+    <summary>自动切卡是怎么工作的</summary>
+    <div class="sim-hint" style="margin-top:8px">
+      满足下面任意一条就会换到另一张已勾选的卡：<br>
+      1. 蜂窝线路连续 N 个周期（掉线判定周期）检测不通；<br>
+      2. 连续 2 个周期读到没插卡 / 卡已移除 / 卡错误 / 卡物理失效；<br>
+      3. 当前卡槽设置了信号阈值，RSRP 连续 3 个周期低于它；<br>
+      4. 当前卡槽被取消勾选，立即换到另一张。<br>
+      防止来回乱切：开机 3 分钟内只观察不动作；切完先等待 60 秒让模组注册拨号；两次自动切换之间至少间隔 5 分钟；每小时最多自动切 6 次。切过去发现是空槽或坏卡会标记 30 分钟并继续换回。
+    </div>
+  </details>
+
+  <details class="logbox">
+    <summary>自动切卡日志</summary>
+    <pre id="log-auto">（暂无）</pre>
+  </details>
+
+  <hr class="sim-divider">
+  <div class="sim-actions">
+    <span class="status-tip" id="auto-tip" style="margin-right:auto"></span>
+    <button class="btn" id="auto-save" type="button">保存设置</button>
+  </div>
+</div>
+
+<!-- 4. SIM 卡设置 -->
+<div class="fwx-form-card">
+  <div class="sim-sub" id="cfg-title">SIM 卡设置</div>
+  <div class="form-desc sim-desc">给每张卡单独设置漫游、n79 和定时锁频。只对正在使用的那张卡生效，换卡后自动改用新卡的设置。</div>
+
+  <div class="seg" id="cfg-tabs" role="tablist">
+    <button type="button" class="seg-btn" data-slot="0">卡槽 1</button>
+    <button type="button" class="seg-btn" data-slot="1">卡槽 2</button>
+  </div>
+  <div class="sim-hint" id="cfg-tab-hint" style="margin-top:6px"></div>
+
+  <div class="tiles">
+    <div class="tile"><div class="tile-k">下发状态</div><div class="tile-v" id="cfg-state">--</div></div>
+    <div class="tile"><div class="tile-k">生效的卡</div><div class="tile-v" id="cfg-slot">--</div></div>
+    <div class="tile"><div class="tile-k">漫游</div><div class="tile-v" id="cfg-roam-st">--</div></div>
+    <div class="tile"><div class="tile-k">5G 频段</div><div class="tile-v" id="cfg-lock-st">--</div></div>
+    <div class="tile"><div class="tile-k">当前情况</div><div class="tile-v" id="cfg-win">--</div></div>
+  </div>
+  <div class="sim-hint" id="cfg-empty" style="display:none">还没有生效的设置。选好以后点页面底部的「保存并应用」，一分钟内生效。</div>
+  <div class="sim-warn" id="cfg-syswarn"></div>
+
+  <div class="wform-row form-row">
+    <span class="form-label">漫游</span>
+    <div style="flex:1">
+      <div class="seg" id="cfg-roam-seg">
+        <button type="button" class="seg-btn" data-val="">不改动</button>
+        <button type="button" class="seg-btn" data-val="0">关闭</button>
+        <button type="button" class="seg-btn" data-val="1">开启</button>
+      </div>
+      <div class="seg-desc" id="cfg-roam-desc">不修改模组当前的漫游设置。</div>
+    </div>
+  </div>
+
+  <div class="wform-row form-row">
+    <span class="form-label">n79 频段</span>
+    <div style="flex:1">
+      <div class="seg" id="cfg-n79-seg">
+        <button type="button" class="seg-btn" data-val="">不改动</button>
+        <button type="button" class="seg-btn" data-val="0">屏蔽 n79</button>
+        <button type="button" class="seg-btn" data-val="1">允许 n79</button>
+      </div>
+      <div class="seg-desc" id="cfg-n79-desc">不修改 5G 频段设置。</div>
+    </div>
+  </div>
+
+  <div class="wform-row form-row">
+    <label class="form-label" for="cfg-ft">定时锁频</label>
+    <label class="switch">
+      <input type="checkbox" id="cfg-ft">
+      <span class="slider"></span>
+    </label>
+  </div>
+  <div class="sim-hint">白天锁定指定的 5G 频段保持稳定；运营商夜里常关 5G 基站，所以时段以外自动解除锁频，避免夜里没网。开始晚于结束表示跨零点，开始等于结束表示全天。</div>
+
+  <div id="cfg-ft-box">
+    <div class="wform-row form-row">
+      <label class="form-label" for="cfg-ftband">锁频段 (NR)</label>
+      <div style="flex:1">
+        <input id="cfg-ftband" type="text" class="input-short" placeholder="例如 41 78" autocomplete="off">
+        <div class="chips" id="cfg-ftchips">
+          <button type="button" class="chip" data-band="1">n1 2.1G</button>
+          <button type="button" class="chip" data-band="3">n3 1.8G</button>
+          <button type="button" class="chip" data-band="5">n5 850M</button>
+          <button type="button" class="chip" data-band="8">n8 900M</button>
+          <button type="button" class="chip" data-band="28">n28 700M</button>
+          <button type="button" class="chip" data-band="41">n41 2.6G</button>
+          <button type="button" class="chip" data-band="78">n78 3.5G</button>
+          <button type="button" class="chip" data-band="79">n79 4.9G</button>
+        </div>
+        <div class="sim-hint" style="margin-top:4px">多个频段用空格隔开，也可以点上面的频段按钮加入/移除；只填 1~299 的数字。</div>
+      </div>
+    </div>
+    <div class="wform-row form-row">
+      <span class="form-label">锁频时段</span>
+      <div style="flex:1; display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+        <input id="cfg-ftstart" type="time" step="60" style="width:120px">
+        <span>至</span>
+        <input id="cfg-ftend" type="time" step="60" style="width:120px">
+      </div>
+    </div>
+  </div>
+
+  <details class="logbox">
+    <summary>SIM 卡设置日志</summary>
+    <pre id="log-cfg">（暂无）</pre>
+  </details>
+
+  <hr class="sim-divider">
+  <div class="sim-actions">
+    <span class="status-tip" id="cfg-tip" style="margin-right:auto"></span>
+    <button class="btn" id="cfg-save" type="button">保存并应用</button>
+  </div>
+</div>
+
+<!-- 5. 模组 WEB 界面 -->
+<div class="fwx-form-card">
+  <div class="sim-sub">模组 Web 管理界面</div>
+  <div class="form-desc sim-desc">模组自带的 Web 管理页面，通过路由器地址访问：<span class="web-url">http://192.168.101.1/</span>（自动映射到模组内网 <span class="web-url">http://192.168.100.1/</span>）。</div>
+  <div class="sim-actions" style="justify-content:flex-start; flex-wrap:wrap">
+    <a class="btn" href="http://192.168.101.1/index.html" target="_blank" rel="noopener">打开模组 Web 管理</a>
+    <button class="btn btn-secondary" id="web-copy" type="button">复制地址</button>
+    <span class="status-tip" id="web-tip"></span>
+  </div>
+  <div class="sim-hint" style="margin-top:10px">需要在浏览器新窗口打开（模组页面禁止被其他站点的 iframe 内嵌）。若打不开，请确认模组在线（联网状态为在线）、蜂窝接口 usb0 已获取地址。</div>
+</div>
+
+<script>
+(function() {
+  var status_url = '<%=url("admin/modem/simslot_status")%>';
+  var logs_url = '<%=url("admin/modem/simslot_logs")%>';
+  var set_url = '<%=url("admin/modem/simslot_set")%>';
+  var auto_url = '<%=url("admin/modem/simslot_auto")%>';
+  var cfg_url = '<%=url("admin/modem/simslot_cfg")%>';
+  var token = <%=json.stringify(luci.dispatcher.context.authtoken or "")%>;
+
+  var timer = null;
+  var request = null;
+  var loaded = false;
+  var active = true;
+  var pollTick = 0;
+  var saving = false;
+  var pickSlot = null;      // 用户在卡槽选择里点了但还没保存的卡槽
+  var lastSavedSlot = null; // 上一次看到的已保存 simsel (用于判断外部切换)
+  var switching = null;     // 正在切换到的卡槽
+  var switchDeadline = 0;
+  var autoDirty = false;
+  var cfgDirty = false;
+  var cfgSlot = null;       // SIM 卡设置页签当前显示的卡槽
+  var cfgSlotInit = false;
+  var lastStatus = null;
+
+  function message(text, ok) {
+    showCommonModal(text, ok ? 1500 : 2600, ok ? 'success' : 'error');
+  }
+  function slotName(n) { return '卡槽 ' + (String(n) === '1' ? '2' : '1'); }
+  function fmtTs(sec) {
+    var n = Number(sec);
+    if (!isFinite(n) || n <= 0) return '--';
+    var d = new Date(n * 1000);
+    function p(x) { return (x < 10 ? '0' : '') + x; }
+    return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+  function dbm(v, unit) {
+    if (v === '' || v === null || v === undefined) return '--';
+    var n = Number(v);
+    if (!isFinite(n)) return '--';
+    return n + (unit || ' dBm');
+  }
+  function postFail(xhr, fallback) {
+    var msg = fallback;
+    if (xhr && xhr.responseJSON && xhr.responseJSON.error) msg = xhr.responseJSON.error;
+    else if (xhr && xhr.status === 403) msg = '登录已过期或无权限，请刷新页面后重试';
+    else if (xhr && xhr.status === 405) msg = '请求被拒绝（缺少安全令牌），请刷新页面后重试';
+    return msg;
+  }
+
+  // ---------------- 渲染: 模组信息 ----------------
+  function renderModem(d) {
+    var s = d.stat || {};
+    var m = d.modem || {};
+    var name = (m.name || '').toUpperCase();
+    if (m.present) {
+      $('#mod-name').text((name || '模组') + (m.vidpid ? '（' + m.vidpid + '）' : ''));
+    } else {
+      $('#mod-name').text('未检测到模组');
+    }
+    $('#mod-port').text((m.network || 'usb0') + ' / ' + (m.at_port || '--'));
+
+    var busy = Number(s.busy) === 1;
+    $('#sim-busy').toggleClass('show', busy || switching !== null);
+    if (busy) $('#sim-busy').text('正在切换卡槽，请稍候…');
+
+    $('#sim-text').text(s.text || '--').toggleClass('sim-err', !busy && s.code !== '' && s.code !== '12' && s.code !== '1' && s.code !== '11');
+    var run = Number(s.run) === 1;
+    $('#sim-run').text(busy ? '切换中' : (run ? '在线' : '离线')).toggleClass('sim-ok', run && !busy).toggleClass('sim-err', !run && !busy);
+    $('#sim-op').text(s.operator || '--');
+    var slotTxt = (s.slot || slotName(s.slotval)) + '（simsel=' + (s.slotval === '' || s.slotval === undefined ? '--' : s.slotval) + '，5gsim=' + (s.gpio === '' ? '?' : s.gpio);
+    if (s.qslot) slotTxt += '，QUIMSLOT=' + s.qslot;
+    slotTxt += '）';
+    $('#sim-slot').text(slotTxt);
+    $('#sim-iccid').text(s.iccid || '--');
+    $('#sim-imei').text(s.imei || '--');
+    $('#sim-imsi').text(s.imsi || '--');
+    $('#sim-rat').text(s.rat || '--');
+    var bandTxt = '--';
+    if (s.band) bandTxt = 'n' + s.band;
+    if (s.bw) bandTxt += (bandTxt === '--' ? '' : ' · ') + s.bw + ' MHz';
+    if (bandTxt === 'n') bandTxt = '--';
+    $('#sim-band').text(bandTxt);
+    var cellTxt = '--';
+    if (s.arfcn || s.pci) cellTxt = 'ARFCN ' + (s.arfcn || '--') + ' / PCI ' + (s.pci || '--');
+    $('#sim-cell').text(cellTxt);
+    $('#sim-rsrp').text(dbm(s.rsrp));
+    $('#sim-rsrq').text(dbm(s.rsrq, ' dB'));
+    $('#sim-sinr').text(dbm(s.sinr, ' dB'));
+    $('#sim-ts').text(fmtTs(s.ts));
+  }
+
+  // ---------------- 渲染: 卡槽选择 ----------------
+  function renderSlots(d) {
+    var cfg = d.cfg || {};
+    var s = d.stat || {};
+    var cur = String(cfg.simsel) === '1' ? '1' : '0';
+    var busy = Number(s.busy) === 1 || switching !== null;
+
+    // 已保存的卡槽被外部改掉(或切换完成)时, 清掉未保存的选择
+    if (lastSavedSlot !== null && lastSavedSlot !== cur && switching === null) pickSlot = null;
+    lastSavedSlot = cur;
+    for (var i = 0; i < 2; i++) {
+      var n = String(i);
+      $('#slot-card-' + n).toggleClass('active', cur === n && switching === null).toggleClass('pending', pickSlot === n && pickSlot !== cur);
+      $('#slot-badge-' + n).toggleClass('on', cur === n).text(cur === n ? (switching !== null ? '切换中' : '当前使用') : '');
+      $('#slot-badge-' + n).toggle(cur === n);
+      var gpio = n === '0' ? (cfg.sim_gpio_s0 !== undefined ? cfg.sim_gpio_s0 : '1') : (cfg.sim_gpio_s1 !== undefined ? cfg.sim_gpio_s1 : '0');
+      var sub = '5gsim GPIO = ' + gpio;
+      if (cur === n && s.gpio !== undefined && s.gpio !== '') sub += '（实际 ' + s.gpio + '）';
+      $('#slot-sub-' + n).text(sub);
+      $('#slot-card-' + n).prop('disabled', busy);
+    }
+    var canSave = !busy && pickSlot !== null && pickSlot !== cur && !saving;
+    $('#slot-save').prop('disabled', !canSave);
+    if (switching !== null) {
+      $('#slot-tip').text('正在切换到' + slotName(switching) + '，约 15~40 秒…');
+    } else if (busy) {
+      $('#slot-tip').text('切卡进行中…');
+    } else if (pickSlot !== null && pickSlot !== cur) {
+      $('#slot-tip').text('将切换到' + slotName(pickSlot) + '，点「保存并应用」生效');
+    } else {
+      $('#slot-tip').text('');
+    }
+  }
+
+  // ---------------- 渲染: 自动切卡 ----------------
+  function ensureOption(sel, val, label) {
+    if (val === '' || val === null || val === undefined) return;
+    var v = String(val);
+    if ($(sel + ' option').filter(function() { return $(this).val() === v; }).length === 0) {
+      $(sel).append($('<option></option>').val(v).text(label || (v + ' dBm')));
+    }
+  }
+  function renderAuto(d) {
+    var cfg = d.cfg || {};
+    var a = d.auto;
+    if (!autoDirty && !saving) {
+      $('#auto-en').prop('checked', String(cfg.simauto) === '1');
+      var down = Number(cfg.simauto_down);
+      if (!isFinite(down)) down = 4;
+      ensureOption('#auto-down', down, down + ' 个周期');
+      if ($('#auto-down option').filter(function() { return $(this).val() === String(down); }).length === 0) down = 4;
+      $('#auto-down').val(String(down));
+      $('#auto-s0').prop('checked', String(cfg.simauto_s0) !== '0');
+      $('#auto-s1').prop('checked', String(cfg.simauto_s1) !== '0');
+      ensureOption('#auto-sig0', cfg.simauto_sig0 || '');
+      ensureOption('#auto-sig1', cfg.simauto_sig1 || '');
+      $('#auto-sig0').val(cfg.simauto_sig0 ? String(cfg.simauto_sig0) : '');
+      $('#auto-sig1').val(cfg.simauto_sig1 ? String(cfg.simauto_sig1) : '');
+    }
+    if (a) {
+      $('#auto-state').text(a.state || '--');
+      $('#auto-cur').text(a.cur === undefined || a.cur === '' ? '--' : slotName(a.cur));
+      $('#auto-down-cnt').text((a.down !== undefined ? a.down : 0) + ' / ' + (a.need !== undefined ? a.need : '--'));
+      $('#auto-cnt').text((a.switches_1h !== undefined ? a.switches_1h : 0) + ' 次');
+      $('#auto-last').text(a.last && a.last !== '无' ? a.last : '无');
+    } else {
+      var en = String(cfg.simauto) === '1';
+      $('#auto-state').text(en ? '未运行（等待开始监测）' : '已关闭');
+      $('#auto-cur').text(slotName(cfg.simsel));
+      $('#auto-down-cnt').text('--');
+      $('#auto-cnt').text('--');
+      $('#auto-last').text('无');
+    }
+  }
+
+  // ---------------- 渲染: SIM 卡设置 ----------------
+  function segVal(id) {
+    var v = $('#' + id + ' .seg-btn.active').attr('data-val');
+    return v === undefined ? '' : String(v);
+  }
+  function setSeg(id, v) {
+    var sv = (v === null || v === undefined) ? '' : String(v);
+    $('#' + id + ' .seg-btn').removeClass('active').filter(function() { return $(this).attr('data-val') === sv; }).addClass('active');
+  }
+  var ROAM_DESC = {
+    '': '不修改模组当前的漫游设置。',
+    '0': '不接入漫游网络。立即生效，不会断网。',
+    '1': '允许接入漫游网络（出国或跨网时可能产生漫游资费）。立即生效，不会断网。'
+  };
+  var N79_DESC = {
+    '': '不修改 5G 频段设置。',
+    '0': '把 5G 频段锁定到 n78 / n41 / n28 / n1 / n8 / n5 / n3，不再接入 n79。切换时会断网约 10~30 秒。',
+    '1': '不限制 5G 频段，由模组自己选（恢复默认全频段）。切换时会断网约 10~30 秒。'
+  };
+  function syncChips() {
+    var have = {};
+    var list = String($('#cfg-ftband').val() || '').replace(/[nN,;]+/g, ' ').split(/\s+/);
+    for (var i = 0; i < list.length; i++) {
+      var v = String(list[i]).replace(/^0+(?=\d)/, '');
+      if (v !== '') have[v] = true;
+    }
+    $('#cfg-ftchips .chip').each(function() {
+      $(this).toggleClass('active', !!have[$(this).attr('data-band')]);
+    });
+  }
+  function syncFtfBox() {
+    $('#cfg-ft-box').toggleClass('sim-ft-off', !$('#cfg-ft').prop('checked'));
+  }
+  function fillCfgForm(slot) {
+    var d = lastStatus;
+    if (!d) return;
+    var sc = ((d.cfg || {}).simcfg || {})[String(slot)] || {};
+    setSeg('cfg-roam-seg', sc.roam || '');
+    setSeg('cfg-n79-seg', sc.n79 || '');
+    $('#cfg-roam-desc').text(ROAM_DESC[String(sc.roam || '')] || ROAM_DESC['']);
+    $('#cfg-n79-desc').text(N79_DESC[String(sc.n79 || '')] || N79_DESC['']);
+    $('#cfg-ft').prop('checked', String(sc.ft) === '1');
+    $('#cfg-ftband').val(sc.ftband || '');
+    $('#cfg-ftstart').val(sc.ftstart || '07:00');
+    $('#cfg-ftend').val(sc.ftend || '23:30');
+    syncChips();
+    syncFtfBox();
+  }
+  function cfgHasAny(sc) {
+    return !!(sc && (sc.roam || sc.n79 || String(sc.ft) === '1'));
+  }
+  function renderSimCfg(d) {
+    var cfg = d.cfg || {};
+    var curSlot = String(cfg.simsel) === '1' ? '1' : '0';
+    if (!cfgSlotInit) { cfgSlot = curSlot; cfgSlotInit = true; }
+    if (!cfgDirty && !saving) fillCfgForm(cfgSlot);
+
+    $('#cfg-title').text('SIM 卡设置 · 当前：' + slotName(curSlot));
+    $('#cfg-tabs .seg-btn').each(function() {
+      var n = $(this).attr('data-slot');
+      $(this).toggleClass('active', n === cfgSlot);
+      $(this).text(slotName(n) + (n === curSlot ? '（当前）' : ''));
+    });
+    if (cfgSlot === curSlot) {
+      $('#cfg-tab-hint').text('正在设置当前使用中的卡槽，保存后立即下发到模组。');
+    } else {
+      $('#cfg-tab-hint').text('正在查看/设置未使用的' + slotName(cfgSlot) + '，保存后不会立即下发，切换到该卡槽后自动生效。');
+    }
+
+    var sc = d.simcfg;
+    var forCur = sc && String(sc.slot) === curSlot;
+    if (forCur) {
+      $('#cfg-state').text(String(sc.fail) === '1' ? '失败（5 分钟后重试）' : (String(sc.fail) === '2' ? '部分失败（5 分钟后重试）' : '已生效'))
+        .toggleClass('sim-err', String(sc.fail) === '1').toggleClass('sim-ok', String(sc.fail) !== '1');
+      $('#cfg-slot').text(sc.slot === '' || sc.slot === undefined ? '--' : slotName(sc.slot));
+      var rt = String(sc.roam);
+      $('#cfg-roam-st').text(rt === '0' ? '关闭' : (rt === '1' ? '开启' : '不改动'));
+      var lk = String(sc.lock || '');
+      var lockTxt;
+      if (lk.indexOf('lock:') === 0) lockTxt = '已锁定 n' + lk.slice(5).split(':').join(' n');
+      else if (lk === 'reset') lockTxt = '没有锁频（自动选网）';
+      else lockTxt = '还没有下发';
+      var nt = String(sc.n79);
+      if (nt === '0') lockTxt += '（n79 已屏蔽）';
+      else if (nt === '1') lockTxt += '（允许 n79）';
+      $('#cfg-lock-st').text(lockTxt);
+      $('#cfg-win').text(sc.win || '--');
+    } else {
+      $('#cfg-state').text('--');
+      $('#cfg-slot').text('--');
+      $('#cfg-roam-st').text('--');
+      $('#cfg-lock-st').text('--');
+      $('#cfg-win').text('--');
+    }
+
+    var scCfg = ((cfg.simcfg || {})[String(cfgSlot)]) || {};
+    if (cfgSlot === curSlot) {
+      $('#cfg-empty').text('还没有生效的设置。选好以后点页面底部的「保存并应用」，一分钟内生效。')
+        .toggle(!cfgHasAny(scCfg) && (!forCur || String(sc.win || '') === ''));
+    } else {
+      $('#cfg-empty').text('该卡槽还没有设置。选好以后点「保存并应用」，切换到该卡槽后生效。')
+        .toggle(!cfgHasAny(scCfg));
+    }
+
+    var year = Number((d.sys || {}).year) || 0;
+    if (year > 0 && year < 2025) {
+      $('#cfg-syswarn').addClass('show').text('系统时间未校准（当前年份 ' + year + '），定时锁频依赖正确时间，校时前不会下发锁频。');
+    } else {
+      $('#cfg-syswarn').removeClass('show');
+    }
+  }
+
+  function renderLogs(l) {
+    if (!l) return;
+    $('#log-auto').text(l.auto && l.auto !== '' ? l.auto : '（暂无）');
+    $('#log-cfg').text(l.simcfg && l.simcfg !== '' ? l.simcfg : '（暂无）');
+    $('#log-sim').text(l.sim && l.sim !== '' ? l.sim : '（暂无）');
+  }
+
+  // ---------------- 轮询 ----------------
+  function schedule(ms) {
+    clearTimeout(timer);
+    if (active) timer = setTimeout(refresh, ms);
+  }
+  function refresh() {
+    if (!active) return;
+    if (saving) { schedule(1000); return; }
+    request = $.ajax({ url: status_url, dataType: 'json', cache: false, timeout: 15000 })
+      .done(function(resp) {
+        if (!resp || resp.ok !== true) {
+          $('#cfg-tip').text('读取状态失败');
+          return;
+        }
+        lastStatus = resp;
+        loaded = true;
+        pollTick++;
+        renderModem(resp);
+        renderSlots(resp);
+        renderAuto(resp);
+        renderSimCfg(resp);
+        $('#cfg-tip').text('');
+
+        // 切卡完成判定
+        if (switching !== null) {
+          var s = resp.stat || {};
+          var st = String(s.slotval === undefined ? (resp.cfg || {}).simsel : s.slotval);
+          if (Number(s.busy) !== 1 && st === switching) {
+            switching = null;
+            pickSlot = null;
+            message('已切换到' + slotName(st), true);
+            loadLogs();
+          } else if (Number(s.busy) !== 1 && Date.now() > switchDeadline) {
+            switching = null;
+            message('切卡超时，请查看切卡日志或重试', false);
+            loadLogs();
+          }
+        }
+        var busy = Number((resp.stat || {}).busy) === 1 || switching !== null;
+        if (busy) schedule(1500);
+        else schedule(5000);
+      })
+      .fail(function(xhr, status) {
+        if (status !== 'abort') {
+          $('#cfg-tip').text('读取状态失败，请检查网络或刷新页面');
+          schedule(5000);
+        }
+      })
+      .always(function() { request = null; });
+    if (pollTick % 4 === 0) loadLogs();
+  }
+  function loadLogs() {
+    if (!active) return;
+    $.ajax({ url: logs_url, dataType: 'json', cache: false, timeout: 10000 })
+      .done(function(resp) { if (resp && resp.ok === true) renderLogs(resp); });
+  }
+
+  // ---------------- 卡槽选择 ----------------
+  $('.slot-card').on('click', function() {
+    if (saving || switching !== null || !loaded) return;
+    var n = $(this).attr('id').replace('slot-card-', '');
+    var cur = String((lastStatus.cfg || {}).simsel) === '1' ? '1' : '0';
+    if (n === cur) { pickSlot = null; }
+    else if (pickSlot === n) { pickSlot = null; }
+    else { pickSlot = n; }
+    if (lastStatus) renderSlots(lastStatus);
+  });
+  $('#slot-save').on('click', function() {
+    if (saving || switching !== null || !loaded || pickSlot === null) return;
+    var target = pickSlot;
+    if (String((lastStatus.cfg || {}).simsel) === target) return;
+    showConfirmModal('确定切换到' + slotName(target) + '吗？切卡过程约 15~40 秒，期间蜂窝网络会短暂断开。', function() {
+      saving = true;
+      $('#slot-save').prop('disabled', true);
+      $('#slot-tip').text('正在提交…');
+      $.ajax({
+        url: set_url, type: 'POST', dataType: 'json', timeout: 20000,
+        data: { slot: target, token: token }
+      }).done(function(resp) {
+        saving = false;
+        if (resp && resp.ok === true) {
+          if (resp.noop) { message('当前已经是' + slotName(target), true); }
+          else {
+            switching = target;
+            switchDeadline = Date.now() + 120000;
+            pickSlot = null;
+            message('开始切换到' + slotName(target) + '…', true);
+          }
+        } else {
+          message((resp && resp.error) || '切换失败', false);
+        }
+        clearTimeout(timer);
+        timer = setTimeout(refresh, 300);
+      }).fail(function(xhr) {
+        saving = false;
+        message(postFail(xhr, '切换失败'), false);
+        $('#slot-tip').text('');
+      });
+    });
+  });
+
+  // ---------------- 自动切卡 ----------------
+  $('#auto-en, #auto-down, #auto-s0, #auto-s1, #auto-sig0, #auto-sig1').on('change', function() {
+    autoDirty = true;
+  });
+  $('#auto-save').on('click', function() {
+    if (saving) return;
+    var s0 = $('#auto-s0').prop('checked') ? '1' : '0';
+    var s1 = $('#auto-s1').prop('checked') ? '1' : '0';
+    var en = $('#auto-en').prop('checked') ? '1' : '0';
+    if (en === '1' && s0 !== '1' && s1 !== '1') {
+      message('请至少勾选一张参与自动切卡的卡槽', false);
+      return;
+    }
+    saving = true;
+    $('#auto-save').prop('disabled', true);
+    $('#auto-tip').text('保存中...');
+    $.ajax({
+      url: auto_url, type: 'POST', dataType: 'json', timeout: 20000,
+      data: {
+        simauto: en,
+        simauto_down: String($('#auto-down').val()),
+        simauto_s0: s0,
+        simauto_s1: s1,
+        simauto_sig0: String($('#auto-sig0').val() || ''),
+        simauto_sig1: String($('#auto-sig1').val() || ''),
+        token: token
+      }
+    }).done(function(resp) {
+      saving = false;
+      $('#auto-save').prop('disabled', false);
+      $('#auto-tip').text('');
+      if (resp && resp.ok === true) {
+        autoDirty = false;
+        message('自动切卡设置已保存', true);
+        clearTimeout(timer); timer = setTimeout(refresh, 400);
+      } else {
+        message((resp && resp.error) || '保存失败', false);
+      }
+    }).fail(function(xhr) {
+      saving = false;
+      $('#auto-save').prop('disabled', false);
+      $('#auto-tip').text('');
+      message(postFail(xhr, '保存失败'), false);
+    });
+  });
+
+  // ---------------- SIM 卡设置 ----------------
+  $('#cfg-tabs').on('click', '.seg-btn', function() {
+    var n = $(this).attr('data-slot');
+    if (n === cfgSlot) return;
+    var doSwitch = function() { cfgDirty = false; cfgSlot = n; if (lastStatus) renderSimCfg(lastStatus); };
+    if (cfgDirty) {
+      showConfirmModal('当前有未保存的修改，切换卡槽页签将放弃这些修改，是否继续？', doSwitch);
+    } else {
+      doSwitch();
+    }
+  });
+  $('#cfg-roam-seg').on('click', '.seg-btn', function() {
+    setSeg('cfg-roam-seg', $(this).attr('data-val'));
+    $('#cfg-roam-desc').text(ROAM_DESC[String(segVal('cfg-roam-seg'))] || ROAM_DESC['']);
+    cfgDirty = true;
+  });
+  $('#cfg-n79-seg').on('click', '.seg-btn', function() {
+    setSeg('cfg-n79-seg', $(this).attr('data-val'));
+    $('#cfg-n79-desc').text(N79_DESC[String(segVal('cfg-n79-seg'))] || N79_DESC['']);
+    cfgDirty = true;
+  });
+  $('#cfg-ft').on('change', function() { cfgDirty = true; syncFtfBox(); });
+  $('#cfg-ftband').on('input', function() { cfgDirty = true; syncChips(); });
+  $('#cfg-ftstart, #cfg-ftend').on('input change', function() { cfgDirty = true; });
+  $('#cfg-ftchips').on('click', '.chip', function() {
+    var b = String($(this).attr('data-band'));
+    var arr = String($('#cfg-ftband').val() || '').replace(/[nN,;]+/g, ' ').split(/\s+/).filter(function(x) { return x !== ''; });
+    var out = [], found = false;
+    for (var i = 0; i < arr.length; i++) {
+      var v = String(arr[i]).replace(/^0+(?=\d)/, '');
+      if (v === b) { found = true; continue; }
+      if (!/^\d+$/.test(v)) continue;
+      var num = Number(v);
+      if (num < 1 || num > 299) continue;
+      if (out.indexOf(String(num)) === -1) out.push(String(num));
+    }
+    if (!found) out.push(b);
+    $('#cfg-ftband').val(out.join(' '));
+    cfgDirty = true;
+    syncChips();
+  });
+  $('#cfg-save').on('click', function() {
+    if (saving || !loaded || !cfgSlotInit) return;
+    var slot = cfgSlot;
+    var curSlot = String((lastStatus.cfg || {}).simsel) === '1' ? '1' : '0';
+    var ft = $('#cfg-ft').prop('checked') ? '1' : '0';
+    var band = $.trim(String($('#cfg-ftband').val() || '')).replace(/[nN,;:]+/g, ' ').replace(/\s+/g, ' ');
+    var start = String($('#cfg-ftstart').val() || '07:00');
+    var end = String($('#cfg-ftend').val() || '23:30');
+    if (ft === '1') {
+      if (band === '') { message('开启定时锁频时必须填写合法的 NR 频段（如 41 78）', false); return; }
+      var bs = band.split(' '), bad = false, seen = {}, norm = [];
+      for (var i = 0; i < bs.length; i++) {
+        if (!/^\d+$/.test(bs[i])) { bad = true; break; }
+        var num = Number(bs[i]);
+        if (num < 1 || num > 299) { bad = true; break; }
+        if (!seen[num]) { seen[num] = true; norm.push(String(num)); }
+      }
+      if (bad) { message('频段只能是 1~299 的数字，多个用空格隔开（如 41 78）', false); return; }
+      band = norm.join(' ');
+    } else {
+      band = band.replace(/[^0-9 ]/g, ' ').replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+    }
+    if (!/^\d{1,2}:\d{2}$/.test(start)) start = '07:00';
+    if (!/^\d{1,2}:\d{2}$/.test(end)) end = '23:30';
+    var data = {
+      slot: slot,
+      roam: segVal('cfg-roam-seg'),
+      n79: segVal('cfg-n79-seg'),
+      ft: ft,
+      ftband: band,
+      ftstart: start,
+      ftend: end,
+      token: token
+    };
+    saving = true;
+    $('#cfg-save').prop('disabled', true);
+    $('#cfg-tip').text('保存并下发中...');
+    $.ajax({ url: cfg_url, type: 'POST', dataType: 'json', timeout: 20000, data: data })
+      .done(function(resp) {
+        saving = false;
+        $('#cfg-save').prop('disabled', false);
+        if (resp && resp.ok === true) {
+          cfgDirty = false;
+          $('#cfg-tip').text('');
+          if (slot === curSlot) message('已保存，正在下发给模组…', true);
+          else message('已保存，切换到' + slotName(slot) + '后自动生效', true);
+          clearTimeout(timer);
+          setTimeout(refresh, 1200);
+          setTimeout(function() { loadLogs(); setTimeout(refresh, 2500); }, 2500);
+        } else {
+          $('#cfg-tip').text('');
+          message((resp && resp.error) || '保存失败', false);
+        }
+      }).fail(function(xhr) {
+        saving = false;
+        $('#cfg-save').prop('disabled', false);
+        $('#cfg-tip').text('');
+        message(postFail(xhr, '保存失败'), false);
+      });
+  });
+
+  // ---------------- 复制模组 Web 地址 ----------------
+  $('#web-copy').on('click', function() {
+    var text = 'http://192.168.101.1/';
+    function done(ok) { $('#web-tip').text(ok ? '已复制: ' + text : '复制失败，请手动复制 ' + text); setTimeout(function() { $('#web-tip').text(''); }, 3000); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function() { done(true); }, function() { done(false); });
+    } else {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        var ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        done(ok);
+      } catch (e) { done(false); }
+    }
+  });
+
+  $(window).on('pagehide', function() {
+    active = false;
+    clearTimeout(timer);
+    if (request) request.abort();
+  });
+  refresh();
+  loadLogs();
+})();
+</script>
+<%+footer%>

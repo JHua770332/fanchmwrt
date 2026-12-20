@@ -1,0 +1,33 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# ZX7981PM 自动切卡守护 (双卡槽)
+# 由 /usr/bin/zx7981pm-simauto 每 15 秒检测一次蜂窝在线状态/卡状态/信号,
+# 按 /etc/config/zx7981pm_sim 的配置自动切换 SIM 卡槽。
+#
+# START=98 排在 S95zx7981pm-modem (模组上电) 和 S95qmodem_ttl 之后, 早于 S99qmodem_network。
+
+START=98
+STOP=10
+
+USE_PROCD=1
+
+is_zx7981pm() {
+	[ "$(cat /proc/device-tree/model 2>/dev/null | tr -d '\0')" = "Zhixin ZX7981PM" ] || \
+		[ "$(board_name 2>/dev/null)" = "zhixin,zx7981pm" ] || \
+		[ -d /sys/class/gpio/5gsim ]
+}
+
+start_service() {
+	is_zx7981pm || return 0
+	procd_open_instance
+	procd_set_param command /usr/bin/zx7981pm-simauto
+	procd_set_param respawn 3600 10 5
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+reload_service() {
+	# 配置改动由守护进程每周期自己读取, reload 只需保证它在跑
+	start
+}

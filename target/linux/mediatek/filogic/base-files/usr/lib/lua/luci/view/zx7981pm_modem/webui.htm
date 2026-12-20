@@ -1,0 +1,114 @@
+<%+header%>
+<% local json = require "luci.jsonc" %>
+<link rel="stylesheet" href="<%=resource%>/css/common.css?v=1.0">
+<script src="<%=resource%>/jquery-3.7.1.min.js?v=1.0"></script>
+<script src="<%=resource%>/common.js?v=1.0"></script>
+<style>
+.wui-desc { margin:0 0 14px; line-height:1.7; }
+.wui-addr { font-family:monospace; font-size:18px; font-weight:600; }
+.wui-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:6px 0 12px; }
+.wui-tip { font-size:13px; color:#10b981; }
+.wui-badge { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; background:rgba(128,128,128,.18); margin-left:6px; vertical-align:1px; }
+.wui-badge.on { background:rgba(16,185,129,.18); color:#10b981; }
+.wui-badge.off { background:rgba(248,113,113,.18); color:#f87171; }
+.wui-kv { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:10px 22px; margin:12px 0; }
+.wui-k { font-size:12px; color:#6b7280; margin-bottom:2px; }
+[data-darkmode="true"] .wui-k { color:silver; }
+.wui-v { font-size:14px; word-break:break-all; }
+.wui-hint { color:#6b7280; font-size:12px; line-height:1.7; margin:0; }
+[data-darkmode="true"] .wui-hint { color:silver; }
+.wui-divider { border:none; border-top:1px solid rgba(128,128,128,.25); margin:14px 0; }
+.wui-hint code { font-family:monospace; background:rgba(128,128,128,.14); padding:0 4px; border-radius:3px; }
+</style>
+
+<div class="fwx-form-card">
+  <div class="form-title">模组 Web 管理界面</div>
+  <div class="form-desc wui-desc">模组（<span id="wui-mod">RM500U-CN</span>）自带的 Web 管理页面，路由器已把内网地址 <span class="wui-addr">192.168.100.1</span> 映射到 <span class="wui-addr">192.168.101.1</span>，在同一局域网内用浏览器访问下面地址即可。</div>
+
+  <div class="wui-kv">
+    <div><div class="wui-k">访问地址</div><div class="wui-v"><span class="wui-addr">http://192.168.101.1/</span></div></div>
+    <div><div class="wui-k">模组状态</div><div class="wui-v"><span id="wui-state">检测中…</span></div></div>
+    <div><div class="wui-k">蜂窝接口</div><div class="wui-v" id="wui-iface">--</div></div>
+    <div><div class="wui-k">SIM 状态</div><div class="wui-v" id="wui-sim">--</div></div>
+  </div>
+
+  <div class="wui-actions">
+    <a class="btn" href="http://192.168.101.1/index.html" target="_blank" rel="noopener">打开模组 Web 管理</a>
+    <button class="btn btn-secondary" id="wui-copy" type="button">复制地址</button>
+    <span class="wui-tip" id="wui-tip"></span>
+  </div>
+
+  <hr class="wui-divider">
+
+  <div class="form-title" style="font-size:13px; margin-bottom:8px">使用说明</div>
+  <p class="wui-hint">
+    · 点击「打开模组 Web 管理」会在浏览器新窗口打开模组页面；模组页面禁止被其它站点用 iframe 内嵌（返回 X-Frame-Options: SAMEORIGIN），所以不能直接嵌在本页中。<br>
+    · 也可以手动在浏览器地址栏输入 <code>http://192.168.101.1/</code>（或 <code>http://192.168.100.1/</code>，模组内网直连地址）。<br>
+    · 若打开的是空白或跳转到了 <code>http://192.168.100.1/index.html</code> 且无法访问：请确认电脑当前连接的是本路由器的局域网（192.168.1.x / 192.168.101.x），模组在线（上面「模组状态」显示在线）。<br>
+    · 某些系统/浏览器会对 http 页面弹出“不安全/不是私密连接”提示，继续访问即可；模组页面默认没有密码，输入框中按模组当前状态填写（一般为空或 admin）。<br>
+    · 如果网页打不开，可先在「卡槽/UI」页确认联网状态为在线、卡槽正确；模组长期无响应时可在「蜂窝设置」里重启模组或重新拨号。
+  </p>
+</div>
+
+<script>
+(function() {
+  var status_url = '<%=url("admin/modem/simslot_status")%>';
+  var addr = 'http://192.168.101.1/';
+  var active = true;
+  var timer = null;
+
+  function setBadge($el, text, cls) {
+    $el.text(text || '').removeClass('on off');
+    if (text && cls) $el.addClass(cls);
+  }
+  function render(resp) {
+    var m = resp.modem || {};
+    var s = resp.stat || {};
+    var busy = Number(s.busy) === 1;
+    if (m.present) {
+      $('#wui-mod').text((m.name || '模组').toUpperCase() + (m.vidpid ? '（' + m.vidpid + '）' : ''));
+      setBadge($('#wui-state'), '已检测到模组', 'on');
+    } else {
+      setBadge($('#wui-state'), '未检测到模组', 'off');
+    }
+    if (busy) {
+      setBadge($('#wui-state'), '切卡中，请稍候', '');
+    } else if (Number(s.run) === 1) {
+      $('#wui-state').removeClass('off').addClass('on').text((m.present ? '模组在线 · ' : '模组在线 · ') + '网络已连接');
+    } else if (m.present) {
+      $('#wui-state').removeClass('on').addClass('off').text('模组在线 · 未拨号');
+    }
+    $('#wui-iface').text((m.network || 'usb0') + ' / ' + (m.at_port || '--'));
+    $('#wui-sim').text(s.text || '--');
+  }
+  function poll() {
+    if (!active) return;
+    $.ajax({ url: status_url, dataType: 'json', cache: false, timeout: 15000 })
+      .done(function(resp) { if (resp && resp.ok === true) render(resp); })
+      .always(function() { if (active) { clearTimeout(timer); timer = setTimeout(poll, 8000); } });
+  }
+
+  $('#wui-copy').on('click', function() {
+    function done(ok) {
+      $('#wui-tip').text(ok ? '已复制: ' + addr : '复制失败，请手动复制 ' + addr);
+      setTimeout(function() { $('#wui-tip').text(''); }, 3000);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(addr).then(function() { done(true); }, function() { done(false); });
+    } else {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = addr; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        var ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        done(ok);
+      } catch (e) { done(false); }
+    }
+  });
+
+  $(window).on('pagehide', function() { active = false; clearTimeout(timer); });
+  poll();
+})();
+</script>
+<%+footer%>

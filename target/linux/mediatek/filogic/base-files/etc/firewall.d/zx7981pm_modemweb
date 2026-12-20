@@ -1,0 +1,26 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# ZX7981PM 模组 Web UI 转发 (192.168.101.1 -> 192.168.100.1:80)
+#
+# 由 fw4 的 script include 在每次 firewall start/reload 时执行
+# (/etc/config/firewall 中的 include 'zx7981pm_modemweb')。
+#
+# 注意:
+#   - fw4 include 环境里 uci/config 被禁用, 本脚本只用 nft;
+#   - 必须幂等: 每次先删旧表再重建;
+#   - 使用独立 table ip zx7981pm_modemweb, 不改动 fw4 的规则集;
+#   - 只做 192.168.101.1:80 -> 192.168.100.1:80 的 DNAT (prerouting 给 LAN 客户端,
+#     output 给路由器本机访问);
+#   - 192.168.101.1/24 由 etc/uci-defaults/99_zx7981pm_sim 添加到 network.lan 别名。
+
+NFT_TABLE=zx7981pm_modemweb
+
+nft delete table ip $NFT_TABLE 2>/dev/null
+nft add table ip $NFT_TABLE 2>/dev/null || exit 0
+nft 'add chain ip '"$NFT_TABLE"' pre { type nat hook prerouting priority -100; policy accept; }' 2>/dev/null
+nft 'add chain ip '"$NFT_TABLE"' out { type nat hook output priority -100; policy accept; }' 2>/dev/null
+nft add rule ip "$NFT_TABLE" pre ip daddr 192.168.101.1 tcp dport 80 dnat ip to 192.168.100.1:80 2>/dev/null
+nft add rule ip "$NFT_TABLE" out ip daddr 192.168.101.1 tcp dport 80 dnat ip to 192.168.100.1:80 2>/dev/null
+
+exit 0

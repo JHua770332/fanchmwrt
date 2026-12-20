@@ -1,0 +1,121 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# zx7981pm-simswitch —— ZX7981PM 双卡槽实际切卡脚本
+#
+# 用法: zx7981pm-simswitch <slot>      slot: 0=卡槽1(SIM1), 1=卡槽2(SIM2)
+#       zx7981pm-simswitch            不传参时取 uci zx7981pm_sim.main.simsel
+#
+# 切卡步骤 (参考固件 fm350sim.sh 的 GPIO + QUIMSLOT + CFUN 方式, 适配本机):
+#   1. 切 GPIO15 (5gsim) 到目标卡槽 (硬件 SIM 切换 mux)
+#   2. 模组内部 SIM 接口保持 AT+QUIMSLOT=1 (RM500U 的第二个 SIM 接口未接卡)
+#   3. AT+CFUN=0 -> sleep 3 -> AT+CFUN=1, 让模组重新上电读卡 (~10-20s 恢复)
+#   4. 轮询 AT+CPIN? 直到 READY (最多 90s, 失败只记日志不阻塞)
+#   5. 若 QModem 未自动重拨, 触发 /etc/init.d/qmodem_network redial
+#
+# 切卡期间持有 /tmp/zx7981pm-sim.lock (目录 + pid), simstat/simauto/simcfg 看到活锁会等待。
+# 环境变量 ZX7981PM_SIMSW_NOAT=1 时只写 GPIO 不发 AT (调试/无模组时用)。
+
+. /usr/lib/zx7981pm-sim.sh
+
+LOG=/tmp/zx7981pm-sim.log
+log() {
+	echo "$(date '+%F %T') $*" >> "$LOG"
+	logger -t zx7981pm-simswitch "$*" 2>/dev/null
+	if [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 16384 ]; then
+		tail -n 60 "$LOG" > "$LOG.n" 2>/dev/null && mv "$LOG.n" "$LOG" 2>/dev/null
+	fi
+}
+
+case "$1" in
+	0|1) TARGET=$1 ;;
+	"") TARGET=$(sim_norm_slot "$(sim_ucfg simsel)") ;;
+	*) echo "用法: $0 <0|1>"; exit 1 ;;
+esac
+
+# 切卡互斥: 等前一次切卡结束 (最多 60s)
+if ! sim_lock_acquire 60; then
+	log "等待切卡锁超时, 放弃本次切卡(slot $TARGET)"
+	exit 1
+fi
+
+# 取 GPIO / QUIMSLOT 映射 (默认: 卡槽1 -> 5gsim=1 + QUIMSLOT=1; 卡槽2 -> 5gsim=0 + QUIMSLOT=1)
+if [ "$TARGET" = "1" ]; then
+	GPIO_VAL=$(sim_ucfg_default sim_gpio_s1 0)
+	QSLOT=$(sim_ucfg_default sim_qslot_s1 1)
+else
+	GPIO_VAL=$(sim_ucfg_default sim_gpio_s0 1)
+	QSLOT=$(sim_ucfg_default sim_qslot_s0 1)
+fi
+
+OLD_GPIO=$(sim_gpio_value)
+log "开始切卡: 目标 $(sim_slot_name "$TARGET") (simsel=$TARGET), 5gsim $OLD_GPIO -> $GPIO_VAL, QUIMSLOT=$QSLOT"
+
+# 1) GPIO 切换 SIM mux
+if [ -d /sys/class/gpio/5gsim ] || [ -e /sys/class/gpio/5gsim/value ]; then
+	echo "$GPIO_VAL" > /sys/class/gpio/5gsim/value 2>/dev/null
+	[ -n "$(sim_gpio_value)" ] || echo 1 > /sys/class/gpio/export 2>/dev/null
+else
+	for g in 15; do
+		[ -d "/sys/class/gpio/gpio$g" ] || echo $g > /sys/class/gpio/export 2>/dev/null
+	done
+	[ -e /sys/class/gpio/5gsim/value ] && echo "$GPIO_VAL" > /sys/class/gpio/5gsim/value 2>/dev/null
+fi
+echo "$TARGET" > /tmp/zx7981pm_sim_sel 2>/dev/null
+NEW_GPIO=$(sim_gpio_value)
+log "5gsim GPIO 写入完成: 当前值 ${NEW_GPIO:-?}"
+
+if [ "${ZX7981PM_SIMSW_NOAT:-0}" = "1" ]; then
+	log "ZX7981PM_SIMSW_NOAT=1, 跳过 AT 操作"
+	exit 0
+fi
+
+# 2) 模组内部 SIM 接口固定 SIM1 (AT+QUIMSLOT=1), 再 CFUN=0/1 重新读卡
+sleep 1
+ALT=$(sim_at 'AT+QUIMSLOT?' 4)
+CUR_QSLOT=$(echo "$ALT" | sed -n 's/^+QUIMSLOT: *\([0-9]*\).*/\1/p' | head -1)
+if [ -n "$CUR_QSLOT" ] && [ "$CUR_QSLOT" != "$QSLOT" ]; then
+	R=$(sim_at "AT+QUIMSLOT=$QSLOT" 4)
+	log "AT+QUIMSLOT=$QSLOT ($CUR_QSLOT -> $QSLOT): $(echo "$R" | tr '\n' ' ' | cut -c1-60)"
+fi
+
+R=$(sim_at 'AT+CFUN=0' 6)
+log "AT+CFUN=0: $(echo "$R" | tr '\n' ' ' | cut -c1-60)"
+sleep 3
+if sim_cfun_on; then
+	log "AT+CFUN=1 成功"
+else
+	log "AT+CFUN=1 多次未成功, 继续尝试读卡"
+fi
+
+# 3) 轮询 CPIN 直到 READY (模组重新读卡需要 10~30s)
+i=0
+PIN_OK=0
+CODE=""
+while [ $i -lt 30 ]; do
+	sleep 3
+	PIN=$(sim_at 'AT+CPIN?' 4)
+	case "$PIN" in
+		*"+CPIN: READY"*) PIN_OK=1; CODE=12; break ;;
+		*"CME ERROR: 10"*|*"not inserted"*) CODE=0 ;;
+		*"CME ERROR: 1"[2-9]*) CODE=100 ;;
+	esac
+	i=$((i + 1))
+done
+
+if [ "$PIN_OK" = "1" ]; then
+	ICCID=$(sim_at 'AT+QCCID' 4 | sed -n 's/^+QCCID: *//p' | head -1 | tr -cd '0-9A-Za-z')
+	# 更新状态缓存 (如果缓存指纹与新卡槽一致, 下一轮直接回新数据)
+	log "切卡完成: $(sim_slot_name "$TARGET") SIM READY, ICCID=${ICCID:-?}"
+else
+	log "切卡后 90s 内未读到 SIM (状态码 ${CODE:-未知}), 请检查该卡槽是否插卡"
+fi
+
+# 4) 通知 QModem 重新拨号 (若 at_dial_monitor 已自动重拨, 这里再触发一次可加速恢复)
+if [ -x /etc/init.d/qmodem_network ]; then
+	IFACE=$(sim_cell_iface)
+	( /etc/init.d/qmodem_network redial "$IFACE" >/dev/null 2>&1 & ) 
+	log "已触发 qmodem_network redial $IFACE"
+fi
+
+exit 0

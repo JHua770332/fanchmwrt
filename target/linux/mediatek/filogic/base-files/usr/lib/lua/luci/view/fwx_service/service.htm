@@ -1,10 +1,12 @@
 <%#
- ZX7981PM 服务选项 (高级设置 -> 服务选项)
+ ZX7981PM 服务选项 (一级菜单 admin/fwx_services，位于「高级设置」之上)
 
- 样式/交互参考 Mwrt-c2000max 的服务页范式 (mwcloud/main.htm):
-   - 本页自带令牌, 随 html[data-darkmode] 切换日夜, 不依赖主题变量
-   - 卡片 + 胶囊状态 chip + 开关 .sw + 渐变按钮 .btn
-   - 写操作一律 POST + CSRF token; 状态每 4 秒轮询
+ 语义参考 Mwrt-c2000max 的“服务选项 = 已安装插件的服务页集合”:
+   - 列出设备上已安装的 LuCI 插件包 (luci-app-*) 及其在 LuCI 里注册的菜单入口
+     (例如 passwall → Pass Wall, upnp → UPnP IGD & PCP, ddns → Dynamic DNS)
+   - 点击卡片进入该插件自己的 LuCI 页面；安装/卸载插件后刷新本页即可看到变化
+   - 未解锁的插件 (passwall/openclash 等需 /etc/config/Outofnetwork 以 ok 开头) 标灰并给出提示
+   - 页面自带令牌与深浅色变量, 不依赖主题变量; 数据来自 admin/fwx_services/list
 -%>
 <%+header%>
 <style>
@@ -25,63 +27,49 @@ html[data-darkmode="true"] #svc{--fg:#e7e9f3;--mu:rgba(231,233,243,.64);--fa:rgb
 #svc .chip.ok{background:var(--oks);color:var(--ok);border-color:transparent}
 #svc .chip.wait{background:var(--wns);color:var(--wn);border-color:transparent}
 #svc .chip.err{background:var(--ers);color:var(--er);border-color:transparent}
-#svc .sw{position:relative;flex:none;width:52px;height:30px;border-radius:99px;background:rgba(120,128,150,.4);cursor:pointer;transition:background .2s;border:0;padding:0}
-#svc .sw:after{content:"";position:absolute;left:3px;top:3px;width:24px;height:24px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:left .2s}
-#svc .sw.on{background:var(--ok)}
-#svc .sw.on:after{left:25px}
-#svc .sw:disabled{opacity:.55;cursor:default}
-#svc .sec-t{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;letter-spacing:.3px;color:var(--mu);margin:0 0 4px;padding:18px 24px 0}
+#svc .sec-t{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;letter-spacing:.3px;color:var(--mu);margin:0;padding:18px 24px 0}
 #svc .sec-t em{font-style:normal;font-weight:500;opacity:.8}
 #svc .sec-t .cnt{margin-left:auto;display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:var(--cd2);color:var(--mu);border:1px solid var(--bd)}
-#svc .list{padding:10px 10px 12px;display:grid;gap:8px}
-#svc .row{display:flex;align-items:center;gap:14px;padding:12px 14px;border-radius:14px;background:var(--cd2);border:1px solid transparent;transition:border-color .15s,background .15s}
-#svc .row:hover{border-color:var(--bd)}
-#svc .row .dot{flex:none;width:34px;height:34px;border-radius:11px;display:grid;place-items:center;background:var(--acs);color:var(--ac);font-size:12px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:-.02em}
-#svc .row.on .dot{background:var(--oks);color:var(--ok)}
-#svc .row.crit .dot{background:var(--wns);color:var(--wn)}
-#svc .row.off .dot{background:var(--cd2);color:var(--fa)}
-#svc .row .info{flex:1;min-width:0}
-#svc .row .name{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-#svc .row .nm{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;font-weight:700;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
-#svc .row .desc{margin-top:2px;font-size:12.5px;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#svc .row .lk{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;padding:0 8px;height:20px;border-radius:999px;font-weight:600;white-space:nowrap}
-#svc .row .lk.run{background:var(--oks);color:var(--ok)}
-#svc .row .lk.stop{background:var(--ers);color:var(--er)}
-#svc .row .lk.none{background:var(--cd2);color:var(--fa);border:1px solid var(--bd)}
-#svc .row .lk.key{background:var(--wns);color:var(--wn)}
-#svc .row .ctl{flex:none;display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
-#svc .row .swwrap{display:flex;align-items:center;gap:6px}
-#svc .row .swwrap span{font-size:11.5px;color:var(--mu);white-space:nowrap}
-#svc .row.off .swwrap span{color:var(--fa)}
+#svc .grid{padding:14px 18px 18px;display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
+#svc .p{display:flex;align-items:flex-start;gap:13px;padding:14px;border-radius:16px;background:var(--cd2);border:1px solid transparent;transition:border-color .15s,background .15s,transform .1s;text-decoration:none;color:inherit;min-width:0}
+#svc .p:hover{border-color:var(--bd);transform:translateY(-1px);text-decoration:none}
+#svc .p.plain{opacity:.72}
+#svc .p.plain:hover{transform:none}
+#svc .p.locked{opacity:.62}
+#svc .p .ic{flex:none;width:44px;height:44px;border-radius:13px;display:grid;place-items:center;background:var(--acs);color:var(--ac);font-size:15px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:-.02em}
+#svc .p.on .ic{background:var(--oks);color:var(--ok)}
+#svc .p.locked .ic{background:var(--wns);color:var(--wn)}
+#svc .p .body{flex:1;min-width:0}
+#svc .p .ttl{display:flex;align-items:center;gap:8px;min-width:0}
+#svc .p .nm{font-size:14px;font-weight:700;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#svc .p .ver{flex:none;font-size:11px;font-weight:600;color:var(--fa);font-variant-numeric:tabular-nums}
+#svc .p .pkg{margin-top:1px;font-size:11.5px;color:var(--fa);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#svc .p .desc{margin-top:5px;font-size:12.5px;color:var(--mu);line-height:1.55;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#svc .p .lk{display:inline-flex;align-items:center;gap:4px;margin-top:8px;height:24px;padding:0 10px;border-radius:999px;font-size:11.5px;font-weight:600}
+#svc .p .lk.open{background:var(--acs);color:var(--ac)}
+#svc .p .lk.lock{background:var(--wns);color:var(--wn)}
+#svc .p .lk.none{background:var(--cd2);color:var(--fa);border:1px solid var(--bd)}
+#svc .p .go{flex:none;align-self:center;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--cd2);color:var(--mu);font-size:15px;line-height:1}
+#svc .p:hover .go{background:var(--acs);color:var(--ac)}
+#svc .actions{padding:14px 20px}
 #svc .btns{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 #svc .btn{appearance:none;border:0;cursor:pointer;height:40px;padding:0 20px;border-radius:12px;font-size:14px;font-weight:600;color:#fff!important;background:linear-gradient(135deg,#4f7cff,#7c5cfc);box-shadow:0 6px 16px rgba(91,92,246,.28);transition:filter .15s,transform .1s}
 #svc .btn:hover:not(:disabled){filter:brightness(1.07)}
 #svc .btn:active:not(:disabled){transform:scale(.98)}
 #svc .btn:disabled{opacity:.5;cursor:default}
 #svc .btn.sm{height:34px;padding:0 14px;font-size:13px;border-radius:10px}
-#svc .btn.xs{height:30px;padding:0 12px;font-size:12.5px;border-radius:9px;box-shadow:none}
-#svc .btn.ghost{color:var(--fg)!important;background:var(--cd2)!important;border:1px solid var(--bd);box-shadow:none}
-#svc .btn.danger{color:var(--er)!important;background:var(--ers)!important;box-shadow:none}
-#svc .btn.go{color:var(--ok)!important;background:var(--oks)!important;box-shadow:none}
-#svc .actions{padding:14px 20px}
-#svc .btns .sp{flex:1}
+#svc .btn.ghost{color:var(--fg)!important;background:var(--cd2)!important;border:1px solid var(--bd);box-shadow:none;text-decoration:none;display:inline-flex;align-items:center}
 #svc .msg{font-size:12.5px;color:var(--mu);min-height:18px;line-height:1.5}
 #svc .msg.ok{color:var(--ok)}
 #svc .msg.err{color:var(--er)}
 #svc .note{display:flex;gap:10px;padding:12px 16px;border-radius:14px;background:var(--cd2);border:1px solid var(--bd);color:var(--mu);font-size:12.5px;line-height:1.7}
 #svc .note svg{flex:none;width:16px;height:16px;margin-top:3px;color:var(--fa)}
 #svc .empty{padding:26px;text-align:center;color:var(--mu);font-size:13px}
-#svc .skl{position:relative;overflow:hidden}
-#svc .skl:after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(128,128,128,.12),transparent);animation:svcsk 1.2s linear infinite}
-@keyframes svcsk{to{transform:translateX(100%)}}
 @media(max-width:760px){
   #svc .hero{flex-wrap:wrap;padding:18px}
   #svc .hero .ctl{width:100%;justify-content:space-between}
   #svc .sec-t{padding:16px 16px 0}
-  #svc .row{flex-wrap:wrap;gap:10px}
-  #svc .row .ctl{width:100%;justify-content:flex-start}
-  #svc .row .desc{white-space:normal}
-  #svc .btns .sp{display:none}
+  #svc .grid{padding:12px;grid-template-columns:1fr}
 }
 </style>
 
@@ -90,7 +78,7 @@ html[data-darkmode="true"] #svc{--fg:#e7e9f3;--mu:rgba(231,233,243,.64);--fa:rgb
     <span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="10" cy="17" r="1.5" fill="currentColor" stroke="none"/></svg></span>
     <div class="t">
       <h1 class="h">服务选项</h1>
-      <p>集中管理设备内的后台服务：查看运行状态、一键启动 / 停止 / 重启，并用开关设置是否随系统开机自启（开关只改开机自启，不改当前运行状态）。</p>
+      <p>这里列出设备上已安装的 LuCI 插件包（如 PassWall、UPnP、DDNS 等）及其注册的菜单入口，点击即进入插件自己的页面。在「系统 → 软件」中安装或卸载插件后，刷新本页即可看到变化。</p>
     </div>
     <div class="ctl">
       <span class="chip" id="svc-stat">读取中…</span>
@@ -103,25 +91,20 @@ html[data-darkmode="true"] #svc{--fg:#e7e9f3;--mu:rgba(231,233,243,.64);--fa:rgb
   <section class="card actions">
     <div class="btns">
       <span class="msg" id="svc-msg"></span>
-      <span class="sp"></span>
-      <span class="msg" id="svc-ts"></span>
+      <span class="sp" style="flex:1"></span>
+      <a class="btn ghost sm" href="<%=url('admin/system/package-manager')%>"><%:Manage Packages%></a>
+      <button type="button" class="btn ghost sm" id="svc-refresh2">刷新列表</button>
     </div>
   </section>
 
-  <div class="note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span>防火墙、网络接口、FanchmWrt 核心服务、Web 管理界面与 RPC 守护为关键服务：为保障不断网 / 不失联，仅允许启动与重启，禁止停止。「开机自启」开关立即写入 /etc/rc.d 并持久保存。</span></div>
+  <div class="note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span>插件页面来自各插件包自带的菜单定义（<code>/usr/share/luci/menu.d/*.json</code> 或 <code>controller/*.lua</code> 的 entry 注册）。PassWall / OpenClash 等代理插件需先在对应解锁入口完成认证（<code>/etc/config/Outofnetwork</code> 以 <code>ok</code> 开头）后菜单才会出现，未解锁的插件会标为“未解锁”。</span></div>
 </div>
 
 <script>
 (function () {
-  var LIST_URL = '<%=url("admin/fwx_advance/service_list")%>';
-  var CTL_URL  = '<%=url("admin/fwx_advance/service_ctl")%>';
-  var TOKEN    = <%=json.stringify(luci.dispatcher.context.authtoken or "")%>;
+  var LIST_URL = '<%=url("admin/fwx_services/list")%>';
   var $ = function (i) { return document.getElementById(i); };
-  var active = true, busy = false, timer = 0, last = null;
-
-  var GROUP_NAMES = { modem: '5G 模组 / 蜂窝服务', network: '网络服务', system: '系统服务' };
-  var GROUP_ORDER = { modem: 1, network: 2, system: 3 };
-  var ACTION_ZH = { start: '启动', stop: '停止', restart: '重启', reload: '重载', enable: '开启自启', disable: '关闭自启' };
+  var busy = false;
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -140,161 +123,111 @@ html[data-darkmode="true"] #svc{--fg:#e7e9f3;--mu:rgba(231,233,243,.64);--fa:rgb
     c.textContent = text || '';
     c.className = 'chip' + (kind ? ' ' + kind : '');
   }
-  function sayTs(ts) {
-    var e = $('svc-ts');
-    if (!e) return;
-    if (!ts) { e.textContent = ''; return; }
-    var d = new Date(ts * 1000), p = function (n) { return (n < 10 ? '0' : '') + n; };
-    e.textContent = '状态更新于 ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  function shortName(n) {
+    n = String(n || '').replace(/^luci-app-/, '');
+    var parts = n.split(/[-_]/).filter(Boolean);
+    var s = parts.length > 1 ? parts[0].slice(0, 1) + parts[1].slice(0, 1) : n.slice(0, 2);
+    return s.toUpperCase();
   }
 
-  function post(data, done) {
-    var x = new XMLHttpRequest();
-    x.open('POST', CTL_URL, true);
-    x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
-    x.timeout = 35000;
-    x.onload = function () {
-      var j = null;
-      try { j = JSON.parse(x.responseText); } catch (e) {}
-      done(j || { ok: false, message: '返回内容无法识别' });
-    };
-    x.onerror = function () { done({ ok: false, message: '网络异常，操作失败' }); };
-    x.ontimeout = function () { done({ ok: false, message: '操作超时，请稍后重试' }); };
-    var body = [];
-    for (var k in data) if (Object.prototype.hasOwnProperty.call(data, k)) body.push(encodeURIComponent(k) + '=' + encodeURIComponent(data[k]));
-    body.push('token=' + encodeURIComponent(TOKEN));
-    x.send(body.join('&'));
-  }
-
-  function rowHtml(s) {
-    var run = s.running === 1, en = s.enabled === 1, present = s.present === 1;
-    var cls = 'row' + (!present ? ' off' : (run ? ' on' : ' off')) + (s.critical ? ' crit' : '');
-    var lk = !present ? '<span class="lk none">未安装</span>'
-      : (run ? '<span class="lk run">运行中</span>' : '<span class="lk stop">已停止</span>');
-    var key = (present && s.critical) ? '<span class="lk key" title="关键服务仅允许启动 / 重启，禁止停止">关键服务</span>' : '';
-    var dis = (!present || busy) ? ' disabled' : '';
-    var mainBtn = present
-      ? (run
-        ? '<button type="button" class="btn xs ' + (s.critical ? 'ghost' : 'danger') + ' svc-act" data-name="' + esc(s.name) + '" data-action="stop"' + (s.critical ? ' disabled title="关键服务不允许停止，请使用重启"' : dis) + '>停止</button>'
-        : '<button type="button" class="btn xs go svc-act" data-name="' + esc(s.name) + '" data-action="start"' + dis + '>启动</button>')
-      : '';
-    return '<div class="' + cls + '" data-name="' + esc(s.name) + '">' +
-      '<span class="dot" aria-hidden="true">' + esc((s.name || '?').slice(0, 2)) + '</span>' +
-      '<div class="info">' +
-        '<div class="name"><span class="nm">' + esc(s.name) + '</span>' + lk + key + '</div>' +
-        '<div class="desc" title="' + esc(s.desc) + '">' + esc(s.desc) + '</div>' +
+  function cardHtml(p) {
+    var cls = 'p';
+    if (p.locked === 1) cls += ' locked';
+    else if (!p.url) cls += ' plain';
+    var tag = (p.url && p.locked !== 1) ? 'a' : 'div';
+    var href = '';
+    if (tag === 'a') {
+      var parts = String(p.url || '').split('/').filter(Boolean);
+      try { href = L.url.apply(L, parts); } catch (e) { href = '/' + parts.join('/'); }
+    }
+    var attrs = (tag === 'a') ? ' href="' + esc(href) + '"' : '';
+    var badge = '';
+    if (p.locked === 1) badge = '<span class="lk lock">未解锁</span>';
+    else if (p.url) badge = '<span class="lk open">进入插件页面</span>';
+    else badge = '<span class="lk none">无独立页面</span>';
+    var desc = p.desc || '';
+    return '<' + tag + ' class="' + cls + '"' + attrs + ' data-pkg="' + esc(p.pkg) + '">' +
+      '<span class="ic" aria-hidden="true">' + esc(shortName(p.pkg)) + '</span>' +
+      '<div class="body">' +
+        '<div class="ttl"><span class="nm">' + esc(p.title || p.name) + '</span>' +
+          (p.version ? '<span class="ver">' + esc(p.version) + '</span>' : '') + '</div>' +
+        '<div class="pkg">' + esc(p.pkg) + '</div>' +
+        (desc ? '<div class="desc" title="' + esc(desc) + '">' + esc(desc) + '</div>' : '') +
+        badge +
       '</div>' +
-      '<div class="ctl">' +
-        '<div class="swwrap">' +
-          '<button type="button" class="sw' + (en ? ' on' : '') + '" role="switch" aria-checked="' + (en ? 'true' : 'false') + '" aria-label="开机自启" data-name="' + esc(s.name) + '" data-autostart="1"' + ((!present || busy) ? ' disabled' : '') + '></button>' +
-          '<span>开机自启</span>' +
-        '</div>' +
-        mainBtn +
-        '<button type="button" class="btn xs ghost svc-act" data-name="' + esc(s.name) + '" data-action="restart"' + dis + '>重启</button>' +
-      '</div>' +
-    '</div>';
+      (tag === 'a' ? '<span class="go" aria-hidden="true">›</span>' : '') +
+    '</' + tag + '>';
   }
 
   function render(data) {
-    last = data;
-    var svcs = (data && data.services) || [];
-    var running = 0, enabled = 0, installed = 0;
-    for (var i = 0; i < svcs.length; i++) {
-      if (svcs[i].running === 1) running++;
-      if (svcs[i].enabled === 1) enabled++;
-      if (svcs[i].present === 1) installed++;
+    var list = (data && data.plugins) || [];
+    var open = 0, locked = 0;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].locked === 1) locked++;
+      else if (list[i].url) open++;
     }
-    var groups = {};
-    for (var j = 0; j < svcs.length; j++) {
-      var g = svcs[j].group || 'other';
-      (groups[g] = groups[g] || []).push(svcs[j]);
-    }
-    var keys = Object.keys(groups).sort(function (a, b) { return (GROUP_ORDER[a] || 9) - (GROUP_ORDER[b] || 9); });
     var html = '';
-    for (var k = 0; k < keys.length; k++) {
-      var gk = keys[k], arr = groups[gk];
-      var grun = 0, gen = 0;
-      for (var m = 0; m < arr.length; m++) { if (arr[m].running === 1) grun++; if (arr[m].enabled === 1) gen++; }
-      html += '<section class="card" data-group="' + esc(gk) + '">' +
-        '<div class="sec-t"><span>' + esc(GROUP_NAMES[gk] || gk) + '</span><em>运行 ' + grun + ' / ' + arr.length + ' · 自启 ' + gen + '</em>' +
-        '<span class="cnt">' + arr.length + ' 项</span></div>' +
-        '<div class="list">';
-      for (var n = 0; n < arr.length; n++) html += rowHtml(arr[n]);
-      html += '</div></section>';
+    if (!list.length) {
+      html = '<section class="card"><div class="empty">未发现已安装的 LuCI 插件包。可在「系统 → 软件」中安装插件后刷新本页。</div></section>';
+    } else {
+      var withUrl = [], plain = [], lock = [];
+      for (var j = 0; j < list.length; j++) {
+        var it = list[j];
+        if (it.locked === 1) lock.push(it);
+        else if (it.url) withUrl.push(it);
+        else plain.push(it);
+      }
+      if (withUrl.length) {
+        html += '<section class="card"><div class="sec-t"><span>已安装插件</span><em>点击卡片进入对应插件页面</em>' +
+          '<span class="cnt">' + withUrl.length + ' 个</span></div><div class="grid">';
+        for (var k = 0; k < withUrl.length; k++) html += cardHtml(withUrl[k]);
+        html += '</div></section>';
+      }
+      if (lock.length) {
+        html += '<section class="card"><div class="sec-t"><span>未解锁插件</span><em>完成对应解锁后菜单才会出现</em>' +
+          '<span class="cnt">' + lock.length + ' 个</span></div><div class="grid">';
+        for (var l = 0; l < lock.length; l++) html += cardHtml(lock[l]);
+        html += '</div></section>';
+      }
+      if (plain.length) {
+        html += '<section class="card"><div class="sec-t"><span>其他已安装包</span><em>无独立菜单入口（库或仅配置页）</em>' +
+          '<span class="cnt">' + plain.length + ' 个</span></div><div class="grid">';
+        for (var q = 0; q < plain.length; q++) html += cardHtml(plain[q]);
+        html += '</div></section>';
+      }
     }
-    if (!html) html = '<section class="card"><div class="empty">暂无可管理的服务</div></section>';
     $('svc-list').innerHTML = html;
-    sayStat('运行中 ' + running + ' / 已安装 ' + installed + ' · 自启 ' + enabled, running > 0 ? 'ok' : 'wait');
-    sayTs(data && data.ts);
+    sayStat('可用 ' + open + ' · 未解锁 ' + locked + ' · 已安装 ' + (data && data.total || list.length), open > 0 ? 'ok' : (locked > 0 ? 'wait' : ''));
+    say('');
   }
 
   function skeleton() {
     var h = '';
-    for (var i = 0; i < 6; i++) h += '<div class="row"><span class="dot skl"></span><div class="info"><div class="desc skl" style="width:' + (120 + i * 18) + 'px;height:14px;border-radius:4px"></div></div></div>';
-    $('svc-list').innerHTML = '<section class="card"><div class="list">' + h + '</div></section>';
-  }
-
-  function schedule() {
-    clearTimeout(timer);
-    if (active && !busy) timer = setTimeout(refresh, 4000);
+    for (var i = 0; i < 6; i++) h += '<div class="p plain"><span class="ic" style="background:var(--cd2)"></span><div class="body"><div class="desc" style="width:' + (110 + i * 16) + 'px;height:14px;border-radius:4px;background:var(--cd2)"></div></div></div>';
+    $('svc-list').innerHTML = '<section class="card"><div class="grid">' + h + '</div></section>';
   }
 
   function refresh() {
-    if (!active || busy) return;
-    clearTimeout(timer);
+    if (busy) return;
+    busy = true;
     var x = new XMLHttpRequest();
     x.open('GET', LIST_URL + '?_=' + Date.now(), true);
-    x.timeout = 10000;
+    x.timeout = 12000;
     x.onload = function () {
+      busy = false;
       var j = null;
       try { j = JSON.parse(x.responseText); } catch (e) {}
-      if (j && j.code === 2000 && j.data) { render(j.data); say(''); }
-      else { say('读取服务状态失败', 'err'); sayStat('读取失败', 'err'); }
-      schedule();
+      if (j && j.ok && j.plugins) { render(j); }
+      else { say('读取插件列表失败', 'err'); sayStat('读取失败', 'err'); }
     };
-    x.onerror = function () { say('读取服务状态失败', 'err'); sayStat('读取失败', 'err'); schedule(); };
-    x.ontimeout = function () { say('读取服务状态超时', 'err'); schedule(); };
+    x.onerror = function () { busy = false; say('读取插件列表失败', 'err'); sayStat('读取失败', 'err'); };
+    x.ontimeout = function () { busy = false; say('读取插件列表超时', 'err'); sayStat('读取失败', 'err'); };
     x.send(null);
   }
 
-  function doAction(name, action) {
-    if (busy || !name || !action) return;
-    busy = true;
-    clearTimeout(timer);
-    say('正在' + (ACTION_ZH[action] || action) + ' ' + name + ' …');
-    sayStat('处理中…', 'wait');
-    var btns = $('svc-list').querySelectorAll('button');
-    for (var i = 0; i < btns.length; i++) btns[i].disabled = true;
-    post({ name: name, action: action }, function (j) {
-      busy = false;
-      if (j && j.code === 2000) {
-        say(name + ' ' + (ACTION_ZH[action] || action) + '成功', 'ok');
-      } else {
-        say((j && (j.message || j.error)) || '操作失败', 'err');
-      }
-      refresh();
-    });
-  }
-
-  $('svc-list').addEventListener('click', function (e) {
-    var b = e.target && e.target.closest ? e.target.closest('button') : null;
-    if (!b || b.disabled) return;
-    if (b.getAttribute('data-autostart') === '1') {
-      var nm = b.getAttribute('data-name');
-      var on = !(b.classList.contains('on'));
-      if (!nm) return;
-      doAction(nm, on ? 'enable' : 'disable');
-      return;
-    }
-    if (b.classList.contains('svc-act')) {
-      doAction(b.getAttribute('data-name'), b.getAttribute('data-action'));
-    }
-  });
-
-  $('svc-refresh').addEventListener('click', function () {
-    if (!busy) { clearTimeout(timer); refresh(); }
-  });
-  window.addEventListener('pagehide', function () { active = false; clearTimeout(timer); });
+  $('svc-refresh').addEventListener('click', refresh);
+  var r2 = $('svc-refresh2');
+  if (r2) r2.addEventListener('click', refresh);
 
   skeleton();
   refresh();

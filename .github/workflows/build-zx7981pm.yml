@@ -114,8 +114,18 @@ jobs:
           done
           grep -q "MwrtTopo" target/linux/mediatek/filogic/base-files/usr/lib/lua/luci/view/fwx_topo/topo.htm
           grep -q "TOPO.enc" target/linux/mediatek/filogic/base-files/usr/lib/lua/luci/controller/fwx_topo.lua
-          grep -q "test_post_security" target/linux/mediatek/filogic/base-files/usr/lib/lua/luci/controller/fwx_service.lua
-          echo "拓扑/服务项/温度 资源检查通过"
+          # 服务选项: 一级菜单 (admin/fwx_services) + 枚举已安装 luci-app 插件
+          grep -q 'entry({"admin", "fwx_services"}' target/linux/mediatek/filogic/base-files/usr/lib/lua/luci/controller/fwx_service.lua
+          grep -q "api_plugin_list" target/linux/mediatek/filogic/base-files/usr/lib/lua/luci/controller/fwx_service.lua
+          grep -q "fwx_services/list" target/linux/mediatek/filogic/base-files/usr/lib/lua/luci/view/fwx_service/service.htm
+          grep -q "luci%-app%-" target/linux/mediatek/filogic/base-files/usr/lib/lua/luci/controller/fwx_service.lua
+          # 温度卡悬停浮层: .gp 改为 fixed 定位 + 坐标计算 (避免被 .mini overflow:hidden 裁剪)
+          grep -q "placeJhwrtTempTip" "$f"
+          grep -q "position: fixed" "$f"
+          # 主题: 服务选项图标/映射与版本号样式
+          test -s package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/fanchmwrt/icons/fwx_services.svg
+          grep -q "fwx_services" package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/resources/menu-fanchmwrt.js
+          echo "拓扑/服务选项/温度/主题资源检查通过"
 
       - name: Build firmware
         id: build
@@ -209,9 +219,9 @@ jobs:
 
             ### 本次更新
             - **网络拓扑** (参考 Mwrt-c2000max): 网络设置 → 网络拓扑 为参考固件同款全屏拓扑覆盖层 — 本机 / 5G 基站 / 5G 模组 / 上游出口 / 下挂有线·无线终端节点与详情面板, 3 秒轮询, 深浅色自适应
-            - **服务选项** (参考 Mwrt-c2000max): 高级设置 → 服务选项 采用卡片 + 状态胶囊 + 开关 + 渐变按钮样式, 27 个后台服务分组展示, 支持启动 / 停止 / 重启与开机自启开关 (关键服务禁止停止, POST 带 CSRF token)
-            - **仪表盘温度** (参考 Mwrt-c2000max): 不悬停显示 CPU / WiFi / 5G 模组三项中的最高温度; 悬停弹出 `.gp` 浮层逐行显示 WiFi (多频段合并) / CPU / 5G 模组温度、分档色条与风扇状态
-            - **左下角版本号**: 侧边栏左下角显示固件版本 `JHWRT261221-1.0.1`
+            - **服务选项** (参考 Mwrt-c2000max): 一级菜单「服务选项」(位于「高级设置」之上) — 自动列出设备已安装的 LuCI 插件包 (luci-app-*，如 PassWall / UPnP / DDNS / uHTTPd / WoL / TTYD 等) 及其在 LuCI 中注册的菜单入口, 点击卡片即进入插件自己的页面; 支持 `/etc/config/Outofnetwork` 未解锁插件标记, 装/卸插件后刷新即更新
+            - **仪表盘温度** (参考 Mwrt-c2000max): 不悬停显示 CPU / WiFi / 5G 模组三项中的最高温度; 悬停弹出 `.gp` 浮层逐行显示 WiFi (多频段合并) / CPU / 5G 模组温度、分档色条与风扇状态 (浮层改 fixed 定位 + JS 定位, 修复被卡片 overflow 裁剪导致悬停不显示的问题)
+            - **版本号**: 侧边栏上部 (品牌名下方) 显示固件版本 `JHWRT261221-1.0.1`, 位置较此前上提
 
             ### 硬件规格
             - SoC: MT7981B (双核 A53 1.3GHz)

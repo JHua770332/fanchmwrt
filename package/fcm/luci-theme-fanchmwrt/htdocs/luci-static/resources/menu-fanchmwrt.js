@@ -9,6 +9,7 @@ return baseclass.extend({
 		'fwx_wireless': 'fwx_wireless',
 		'fwx_parental_control': 'fwx_parental_control',
 		'fwx_advance': 'fwx_advance',
+		'fwx_services': 'fwx_services',
 		'fwx_dashboard': 'fwx_dashboard',
 		'fwx_internet_record': 'fwx_internet_record',
 		'fwx_user': 'fwx_user',
@@ -29,6 +30,9 @@ return baseclass.extend({
 		// 蜂窝设置下的 QModem 子菜单显示为 "模组管理"
 		if (child && child.name === 'qmodem')
 			return '模组管理';
+		// 服务选项 (一级菜单, 位于高级设置之上)
+		if (child && child.name === 'fwx_services')
+			return '服务选项';
 		return _(child.title);
 	},
 	__init__() {
@@ -316,6 +320,7 @@ return baseclass.extend({
 
 	getMenuCategory(menuName) {
 		const normalizedName = (menuName || '').toLowerCase();
+		// 普通模式 (侧栏): fwx_* 一级菜单 (含 fwx_services 服务选项, order 88 排在 fwx_advance 90 之前) 与 modem
 		// QModem 的菜单挂在 admin/modem 下, 归入普通模式, 方便在 fwx_dashboard 直接看到
 		if (normalizedName.startsWith('fwx') || normalizedName === 'modem') {
 			return 'menu-item-basic';

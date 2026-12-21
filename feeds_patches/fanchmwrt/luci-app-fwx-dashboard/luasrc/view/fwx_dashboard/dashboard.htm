@@ -511,12 +511,15 @@
         --gp-ok: #22d3ee;
         --gp-warm: #d97706;
         --gp-hot: #dc2626;
-        position: absolute;
-        right: 0;
-        bottom: calc(100% + 8px);
-        z-index: 1400;
+        /* JHWRT: 参考 Mwrt-c2000max .gp 范式 —— fixed 定位, 由 JS 按卡片位置计算坐标,
+           避免被 .right-col .mini{overflow:hidden} 等祖先裁剪导致悬停不显示 */
+        position: fixed;
+        left: 0;
+        top: 0;
+        z-index: 10040;
         width: 264px;
         max-width: calc(100vw - 16px);
+        box-sizing: border-box;
         padding: 12px 14px;
         border-radius: 12px;
         background: var(--gp-cd);
@@ -529,8 +532,10 @@
         opacity: 0;
         visibility: hidden;
         pointer-events: none;
-        transform: translateY(4px);
-        transition: opacity .12s ease, transform .12s ease, visibility 0s linear .12s;
+        transition: opacity .12s ease, visibility 0s linear .12s;
+    }
+    #env-storage-card {
+        overflow: visible;
     }
     [data-darkmode="true"] #env-storage-card .gp {
         --gp-fg: #e7e9f3;
@@ -545,11 +550,12 @@
         --gp-hot: #f87171;
         box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
     }
-    #env-storage-card.temp-tip-open .gp {
+    #env-storage-card.temp-tip-open .gp,
+    #env-storage-card .gp.on {
         opacity: 1;
         visibility: visible;
-        transform: translateY(0);
-        transition: opacity .12s ease, transform .12s ease;
+        pointer-events: auto;
+        transition: opacity .12s ease, visibility 0s linear 0s;
     }
     #env-storage-card .gp-h { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; font-weight: 700; }
     #env-storage-card .gp-h > i {
@@ -2359,24 +2365,65 @@
         }
     }
 
-    /* 悬停/触摸温度卡: 参考固件行为 —— 停 120ms 弹, 移开 160ms 收, 触屏点开再点收, Esc 收 */
+    /* 悬停/触摸温度卡: 参考 Mwrt-c2000max 行为 —— 停 120ms 弹, 移开 160ms 收, 触屏点开再点收, Esc 收
+       .gp 为 position:fixed, 由 placeJhwrtTempTip() 按卡片 getBoundingClientRect() 计算坐标
+       (优先卡片上方, 上方放不下翻到下方; 横向夹在视口内), 不受父级 overflow:hidden 裁剪 */
+    function placeJhwrtTempTip() {
+        var card = document.getElementById('env-storage-card');
+        var tip = document.getElementById('jhwrt-temp-tip');
+        if (!card || !tip) return;
+        var r = card.getBoundingClientRect();
+        var vw = document.documentElement.clientWidth || window.innerWidth;
+        var vh = window.innerHeight || document.documentElement.clientHeight;
+        var w = tip.offsetWidth || 264;
+        var h = tip.offsetHeight || 150;
+        var G = 8, M = 8;
+        var x = Math.round(r.left + r.width / 2 - w / 2);
+        x = Math.max(M, Math.min(x, vw - w - M));
+        /* 卡片右侧列通常靠右: 右对齐卡片右沿更稳, 再夹在视口内 */
+        var xr = Math.round(r.right - w);
+        if (xr >= M && xr + w <= vw - M) x = xr;
+        var y = Math.round(r.top - G - h);
+        if (y < M) y = Math.round(r.bottom + G);
+        y = Math.max(M, Math.min(y, vh - h - M));
+        tip.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+    }
+    window.jhwrtPlaceTempTip = placeJhwrtTempTip;
+
     (function initJhwrtTempHover() {
         var bind = function () {
-            var card = $('#env-storage-card');
-            if (!card.length) return;
+            var cardEl = document.getElementById('env-storage-card');
+            if (!cardEl) return;
+            var card = $(cardEl);
+            var tip = document.getElementById('jhwrt-temp-tip');
             var tmOpen = 0, tmClose = 0, pinned = false;
-            var open = function () { card.addClass('temp-tip-open'); };
-            var close = function () { card.removeClass('temp-tip-open'); };
+            var open = function () {
+                if (tip) {
+                    placeJhwrtTempTip();
+                    tip.classList.add('on');
+                }
+                card.addClass('temp-tip-open');
+            };
+            var close = function () {
+                if (tip) tip.classList.remove('on');
+                card.removeClass('temp-tip-open');
+            };
             var cancel = function () { clearTimeout(tmOpen); tmOpen = 0; clearTimeout(tmClose); tmClose = 0; };
             var scheduleOpen = function () { cancel(); tmOpen = setTimeout(open, 120); };
             var scheduleClose = function () { cancel(); tmClose = setTimeout(close, 160); };
+            /* 鼠标同时监听卡片与温度行, 避免装饰性元素挡在中途导致 mouseleave 误关 */
             card.on('mouseenter', function () { if (!pinned) scheduleOpen(); });
             card.on('mouseleave', function () { if (!pinned) scheduleClose(); });
-            card.on('touchstart', function (e) {
-                if (e.originalEvent && e.originalEvent.touches && e.originalEvent.touches.length > 1) return;
+            var row = document.getElementById('jhwrt-temp-row');
+            if (row) {
+                row.addEventListener('mouseenter', function () { if (!pinned) scheduleOpen(); });
+                row.addEventListener('mouseleave', function () { if (!pinned) scheduleClose(); });
+            }
+            cardEl.addEventListener('touchstart', function (e) {
+                if (e.touches && e.touches.length > 1) return;
                 cancel(); open(); pinned = true;
-            });
-            card.on('click', function (e) {
+            }, { passive: true });
+            cardEl.addEventListener('click', function (e) {
                 e.stopPropagation();
                 cancel();
                 if (card.hasClass('temp-tip-open')) { close(); pinned = false; }
@@ -2386,6 +2433,14 @@
             $(document).on('keydown.jhwrtTmp', function (e) {
                 if (e.key === 'Escape' || e.keyCode === 27) { close(); pinned = false; }
             });
+            window.addEventListener('resize', function () {
+                if (card.hasClass('temp-tip-open')) placeJhwrtTempTip();
+            });
+            window.addEventListener('scroll', function () {
+                if (card.hasClass('temp-tip-open')) placeJhwrtTempTip();
+            }, true);
+            /* 初始渲染后先算一次, 避免首次悬停 offsetWidth 为 0 时坐标错误 */
+            if (tip) placeJhwrtTempTip();
         };
         if (document.readyState === 'loading') $(document).ready(bind);
         else bind();

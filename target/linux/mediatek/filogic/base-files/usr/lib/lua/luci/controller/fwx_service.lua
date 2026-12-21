@@ -1,67 +1,65 @@
 -- SPDX-License-Identifier: GPL-2.0-or-later
 --
--- 服务选项 (高级设置 -> 服务选项)
+-- 服务选项 (一级菜单 admin/fwx_services，位于「高级设置」之上)
 --
--- 参考 Mwrt-c2000max (mwcloud.lua / mwfiles net.lua share_service) 的实现范式:
---   页面   admin/fwx_advance/service        服务选项 (分组卡片 + 运行状态 + 开机自启开关 + 启动/停止/重启)
---   接口   admin/fwx_advance/service_list   GET  读取白名单服务状态
---          admin/fwx_advance/service_ctl    POST 启停 / 自启 (强制 POST + CSRF token 校验)
+-- 语义 (对齐 Mwrt-c2000max 的“服务选项 = 已安装插件的服务页集合”):
+--   本页不管理内置守护进程的启停，而是列出设备上已安装的 LuCI 插件包 (luci-app-*) 以及
+--   这些插件在 LuCI 里注册的菜单入口，例如:
+--     passwall  -> 服务选项 -> Pass Wall
+--     upnp      -> 服务选项 -> UPnP IGD & PCP
+--     ddns      -> 服务选项 -> Dynamic DNS
+--   点击卡片即可进入该插件自己的 LuCI 页面；安装/卸载插件后刷新本页即可看到变化。
 --
--- 说明:
---   * 状态探测: pidof <name> (参考 srv_state 口径), 对 procd 服务再用 `/etc/init.d/<name> running` 兜底
---   * 自启探测: /etc/rc.d/S* 链接 (与 rc.common enabled() 语义一致)
---   * 动作执行: /etc/init.d/<name> start|stop|restart|enable|disable, 30s 超时
---   * 关键服务 (firewall/network/fwx/uhttpd/rpcd) 禁止停止, 避免断网失联
+-- 页面   admin/fwx_services        本页 (模板 fwx_service/service.htm)
+-- 接口   admin/fwx_services/list   GET 列出已安装插件 (标题/包名/版本/描述/入口/是否可用)
+--
+-- 数据来源:
+--   1) 已安装包清单: apk (/usr/lib/apk/db/installed) 或 opkg (/usr/lib/opkg/info/*.control)
+--   2) LuCI 菜单树: luci.dispatcher.menu_json() —— ucode dispatcher 已解析 menu.d JSON 与
+--      Lua 控制器 entry() 注册的菜单，并带 depends.acl (luci-app-* 包名) 归属信息；
+--      失败时回退到直接解析 /usr/share/luci/menu.d/*.json。
+--   3) 老式代理插件 (passwall/openclash 等) 的 index() 会检查 /etc/config/Outofnetwork 是否以
+--      “ok” 开头才注册菜单 (与参考固件一致)，未解锁时本页把它列出来并标记“未解锁”。
 
 module("luci.controller.fwx_service", package.seeall)
 
 local http = require "luci.http"
 local json = require "luci.jsonc"
-local sys  = require "luci.sys"
 local fs   = require "nixio.fs"
+local i18n = require "luci.i18n"
 
-local INIT_DIR = "/etc/init.d"
-local STATE_CACHE = "/tmp/.fwx_service_state"
-local STATE_TTL = 3
-
--- 服务白名单: name 必须与 /etc/init.d/<name> 一致
--- group: modem/network/system ; critical: 仅允许重启, 禁止停止
-local SERVICES = {
-	{ name = "zx7981pm-fan",     group = "system",  desc = "CPU 智能温控风扇守护",        running = "procd" },
-	{ name = "zx7981pm-modem",   group = "modem",   desc = "5G 模组管理守护",            running = "procd" },
-	{ name = "zx7981pm-simauto", group = "modem",   desc = "SIM 卡自动切换守护",         running = "procd" },
-	{ name = "qmodem_init",      group = "modem",   desc = "QModem 模组初始化" },
-	{ name = "qmodem_network",   group = "modem",   desc = "QModem 拨号与网络守护" },
-	{ name = "qmodem_ttl",       group = "modem",   desc = "QModem TTL 修改" },
-	{ name = "qmodem_reboot",    group = "modem",   desc = "QModem 定时重启" },
-	{ name = "ubus-at-daemon",   group = "modem",   desc = "AT 命令服务守护" },
-	{ name = "sms_forwarder",    group = "modem",   desc = "短信转发服务" },
-	{ name = "fastnat",          group = "network", desc = "软件快速转发 (NAT 加速)" },
-	{ name = "packet_steering",  group = "network", desc = "网络数据包转向优化" },
-	{ name = "miniupnpd",        group = "network", desc = "UPnP 端口映射服务",         running = "procd" },
-	{ name = "ddns",             group = "network", desc = "动态域名 (DDNS) 服务",      running = "procd" },
-	{ name = "dnsmasq",          group = "network", desc = "DNS / DHCP 服务",           running = "procd" },
-	{ name = "odhcpd",           group = "network", desc = "IPv6 / DHCPv6 服务",        running = "procd" },
-	{ name = "wpad",             group = "network", desc = "WiFi 无线接入服务",         running = "procd" },
-	{ name = "firewall",         group = "network", desc = "防火墙服务",                critical = true, running = "procd" },
-	{ name = "network",          group = "network", desc = "网络接口服务",              critical = true, running = "procd" },
-	{ name = "fwx",              group = "system",  desc = "FanchmWrt 核心服务",        critical = true, running = "procd" },
-	{ name = "uhttpd",           group = "system",  desc = "Web 管理界面 (HTTP)",       critical = true, running = "procd" },
-	{ name = "rpcd",             group = "system",  desc = "RPC 接口守护进程",          critical = true, running = "procd" },
-	{ name = "dropbear",         group = "system",  desc = "SSH 远程登录服务",          running = "procd" },
-	{ name = "cron",             group = "system",  desc = "定时任务服务",              running = "procd" },
-	{ name = "sysntpd",          group = "system",  desc = "NTP 时间同步服务",          running = "procd" },
-	{ name = "gpio_switch",      group = "system",  desc = "GPIO 按键 / 指示灯控制" },
-	{ name = "log",              group = "system",  desc = "系统日志服务",              running = "procd" },
-	{ name = "ucitrack",         group = "system",  desc = "配置变更追踪服务",          running = "procd" },
+-- 已有独立菜单的自家插件 / 纯资源包: 不在“服务选项”里重复列出
+local HIDE_PKG = {
+	["luci-app-fwx-appfilter"] = true,
+	["luci-app-fwx-dashboard"] = true,
+	["luci-app-fwx-dashboard-setting"] = true,
+	["luci-app-fwx-fastnat"] = true,
+	["luci-app-fwx-feature"] = true,
+	["luci-app-fwx-firewall"] = true,
+	["luci-app-fwx-mac-blacklist"] = true,
+	["luci-app-fwx-macfilter"] = true,
+	["luci-app-fwx-network"] = true,
+	["luci-app-fwx-record"] = true,
+	["luci-app-fwx-record-whitelist"] = true,
+	["luci-app-fwx-resources"] = true,
+	["luci-app-fwx-session-stat"] = true,
+	["luci-app-fwx-system"] = true,
+	["luci-app-fwx-traffic-stat"] = true,
+	["luci-app-fwx-user"] = true,
+	["luci-app-fwx-user-record"] = true,
+	["luci-app-fwx-wireless"] = true,
+	["luci-app-qmodem"] = true,
+	["luci-app-qmodem-sms"] = true,
+	["luci-app-qmodem-ttl"] = true,
 }
 
-local GROUP_ORDER = { modem = 1, network = 2, system = 3 }
+local HIDE_NAME = {
+	["package-manager"] = true,
+}
 
 function index()
-	entry({"admin", "fwx_advance", "service"}, template("fwx_service/service"), "服务选项", 80).dependent = true
-	entry({"admin", "fwx_advance", "service_list"}, call("api_service_list"), nil).leaf = true
-	entry({"admin", "fwx_advance", "service_ctl"}, post("api_service_ctl"), nil).leaf = true
+	entry({"admin", "fwx_services"}, template("fwx_service/service"), "服务选项", 88).dependent = true
+	entry({"admin", "fwx_services", "list"}, call("api_plugin_list"), nil).leaf = true
 end
 
 local function reply(tbl)
@@ -70,211 +68,323 @@ local function reply(tbl)
 	http.write(json.stringify(tbl))
 end
 
-local function reply_ok(data)
-	reply({ code = 2000, ok = true, data = data })
+local function trim(s)
+	if type(s) ~= "string" then return "" end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
-local function reply_error(msg, code)
-	reply({ code = code or 1, ok = false, message = msg })
+-- ---------------------------------------------------------------------------
+-- 已安装的 luci-app-* 包: { pkg = { name, version, desc } }
+-- ---------------------------------------------------------------------------
+local function read_pkg_db()
+	local pkgs = {}
+	-- apk: /usr/lib/apk/db/installed (空行分隔的 P:/V:/T:/D:/o: 记录)
+	local raw = fs.readfile("/usr/lib/apk/db/installed")
+	if raw then
+		for block in raw:gmatch("[^\n]+(\n[^\n]+)*") do
+			local p, v, t, d, o = nil, "", "", "", ""
+			for line in block:gmatch("[^\n]+") do
+				local k, val = line:sub(1, 1), line:sub(3)
+				if k == "P" then p = val
+				elseif k == "V" then v = val
+				elseif k == "T" then t = val
+				elseif k == "D" then d = val
+				elseif k == "o" then o = val
+				end
+			end
+			if p and p:match("^luci%-app%-") then
+				pkgs[p] = { name = p, version = v, desc = t, depends = d, origin = o }
+			end
+		end
+	end
+	-- opkg: /usr/lib/opkg/info/*.control
+	if not next(pkgs) then
+		local dir = "/usr/lib/opkg/info"
+		local ok, list = pcall(function() return fs.dir(dir) end)
+		if ok and list then
+			for fname in list do
+				if fname:match("^luci%-app%-.-%.control$") then
+					local body = fs.read(dir .. "/" .. fname) or ""
+					local p, v, t, d, o = nil, "", "", "", ""
+					for line in body:gmatch("[^\n]+") do
+						if line:match("^Package:") then p = trim(line:sub(9))
+						elseif line:match("^Version:") then v = trim(line:sub(9))
+						elseif line:match("^Description:") then t = trim(line:sub(13))
+						elseif line:match("^Depends:") then d = trim(line:sub(9))
+						elseif line:match("^Source:") then o = trim(line:sub(8))
+						end
+					end
+					if p and p:match("^luci%-app%-") then
+						pkgs[p] = { name = p, version = v, desc = t, depends = d, origin = o }
+					end
+				end
+			end
+		end
+	end
+	return pkgs
 end
 
--- 强制 POST + CSRF token (参考 mwcloud.lua post_only)
-local function post_only()
-	if http.getenv("REQUEST_METHOD") ~= "POST" then
-		http.status(405, "Method Not Allowed")
-		reply_error("method", 405)
-		return false
-	end
-	if not require("luci.dispatcher").test_post_security() then
-		reply_error("登录已过期，请刷新页面后重试", 403)
-		return false
-	end
-	return true
-end
-
-local function find_service(name)
-	if type(name) ~= "string" or name == "" or name:find("[^%w_%-]") then
-		return nil
-	end
-	for _, s in ipairs(SERVICES) do
-		if s.name == name then
-			return s
+-- ---------------------------------------------------------------------------
+-- LuCI 菜单树里的插件入口
+-- 返回 { [pkg] = { title, url, order } }, 以及 (解锁判断用) 是否发现 Outofnetwork 机制
+-- ---------------------------------------------------------------------------
+local function acl_owner(node)
+	if type(node) ~= "table" then return nil end
+	local d = node.depends
+	if type(d) == "table" and type(d.acl) == "table" then
+		for _, a in ipairs(d.acl) do
+			if type(a) == "string" and a:match("^luci%-app%-") then
+				return a
+			end
 		end
 	end
 	return nil
 end
 
-local function init_path(name)
-	return INIT_DIR .. "/" .. name
-end
-
--- 与 rc.common enabled() 语义一致: /etc/rc.d/S<START>name 链接存在即为开机自启
-local function is_enabled(name)
-	if fs.access("/etc/rc.d/S" .. name) then
-		return true
+local function collect_from_tree(acc)
+	local ok, disp = pcall(require, "luci.dispatcher")
+	if not ok or type(disp) ~= "table" or type(disp.menu_json) ~= "function" then
+		return false
 	end
-	local found = false
-	local dir = fs.dir("/etc/rc.d")
-	if not dir then return false end
-	pcall(function()
-		for f in dir do
-			if f:sub(1, 1) == "S" and f:sub(-#name) == name then
-				found = true
-				break
+	local ok2, tree = pcall(disp.menu_json)
+	if not ok2 or type(tree) ~= "table" or type(tree.children) ~= "table" then
+		return false
+	end
+	local admin = tree.children.admin
+	if type(admin) ~= "table" or type(admin.children) ~= "table" then
+		return false
+	end
+	for name, node in pairs(admin.children) do
+		if type(node) == "table" then
+			local title = type(node.title) == "string" and node.title or nil
+			local owner = acl_owner(node)
+			if owner and title then
+				local order = tonumber(node.order) or 9999
+				local cur = acc[owner]
+				if not cur or order < cur.order then
+					acc[owner] = { title = title, url = "admin/" .. name, order = order }
+				end
+			end
+			-- 分组节点 (如 admin/services) 的直属子项
+			if type(node.children) == "table" then
+				for cname, cnode in pairs(node.children) do
+					if type(cnode) == "table" then
+						local ctitle = type(cnode.title) == "string" and cnode.title or nil
+						local cowner = acl_owner(cnode)
+						if cowner and ctitle then
+							local order = tonumber(cnode.order) or 9999
+							local cur = acc[cowner]
+							if not cur or order < cur.order then
+								acc[cowner] = { title = ctitle, url = "admin/" .. name .. "/" .. cname, order = order }
+							end
+						end
+					end
+				end
 			end
 		end
-	end)
-	return found
+	end
+	return true
 end
 
-local function read_state_cache()
-	local raw = fs.readfile(STATE_CACHE)
-	if not raw then return {} end
-	local tbl = json.parse(raw)
-	if type(tbl) ~= "table" then return {} end
-	local now = os.time()
-	for k, v in pairs(tbl) do
-		if type(v) ~= "table" or type(v.ts) ~= "number" or (now - v.ts) > STATE_TTL then
-			tbl[k] = nil
+-- 回退 2: 解析 Lua 控制器源码 (passwall / openclash / mwpw 这类老式插件不走 menu.d)
+-- 只认带标题的菜单 entry: entry({... "admin" ... "services" ...}, target, _("Title"), order)
+local function collect_from_lua_controllers(acc, pkgs)
+	local dir = "/usr/lib/lua/luci/controller"
+	local ok, list = pcall(function() return fs.dir(dir) end)
+	if not ok or not list then return end
+
+	for fname in list do
+		if fname:match("%.lua$") then
+			local fbase = fname:gsub("%.lua$", "")
+			local body = fs.read(dir .. "/" .. fname) or ""
+			local cand = "luci-app-" .. fbase
+			local pkg = pkgs[cand] and cand or nil
+
+			-- 文件里声明了 ACL = "luci-app-xxx" / acl_depends = { "luci-app-xxx" } 时以它为准
+			local acl = body:match('ACL%s*=%s*"(luci%-app%-[%w_%-]+)"')
+				or body:match('acl_depends%s*=%s*{%s*"(luci%-app%-[%w_%-]+)"')
+			if acl and pkgs[acl] then pkg = acl end
+			if not pkg then
+				-- 模板目录名匹配: template("foo/bar") -> luci-app-foo
+				local tdir = body:match('template%s*%(%s*"([%w_%-]+)/')
+				if tdir and pkgs["luci-app-" .. tdir] then pkg = "luci-app-" .. tdir end
+			end
+
+			if pkg then
+				local found = nil
+				for line in body:gmatch("[^\n]+") do
+					if line:find('admin', 1, true) and line:find('entry', 1, true) then
+						-- 只取带标题的 entry (标题为 nil 的是接口 leaf, 不进菜单)
+						local title = line:match('_%s*%(%s*"([^"]+)"%s*%)')
+							or line:match('translate%s*%(%s*"([^"]+)"%s*%)')
+						if title and title ~= "" then
+							-- 解析 entry({...}) 路径:String 字面量段; 含变量的段 (如 appname) 直接跳过
+							local pathpart = line:match('entry%s*%(%s*{([^}]*)}')
+							if pathpart then
+								local segs = {}
+								local has_var = false
+								for q in pathpart:gmatch('"([^"]+)"') do segs[#segs + 1] = q end
+								-- 若括号内出现非引号变量 (如 appname), 路径不可静态解析: 跳过
+								local stripped = pathpart:gsub('"[^"]*"', ''):gsub("[%s,{}]", '')
+								if stripped ~= "" then has_var = true end
+								if not has_var and #segs >= 3 and segs[1] == "admin" then
+									local svc = segs[3]
+									local parent = segs[2]
+									if svc and not svc:match("_api$") then
+										local order = tonumber(line:match(",%s*(%-?%d+)%s*%)")) or 9999
+										local url = "admin/" .. parent .. "/" .. svc
+										if not found or order < found.order then
+											found = { title = title, url = url, order = order }
+										end
+									end
+								elseif not has_var and #segs == 2 and segs[1] == "admin" then
+									local order = tonumber(line:match(",%s*(%-?%d+)%s*%)")) or 9999
+									local url = "admin/" .. segs[2]
+									if not found or order < found.order then
+										found = { title = title, url = url, order = order }
+									end
+								end
+							end
+						end
+					end
+				end
+				if found then
+					local cur = acc[pkg]
+					if not cur or found.order < cur.order then
+						acc[pkg] = found
+					end
+				end
+			end
 		end
 	end
-	return tbl
 end
 
-local function write_state_cache(tbl)
-	fs.writefile(STATE_CACHE, json.stringify(tbl))
+-- 回退: 直接解析 /usr/share/luci/menu.d/*.json
+local function collect_from_menu_d(acc, pkgs)
+	local dir = "/usr/share/luci/menu.d"
+	local ok, list = pcall(function() return fs.dir(dir) end)
+	if not ok or not list then return end
+	for fname in list do
+		if fname:match("%.json$") then
+			local raw = fs.read(dir .. "/" .. fname)
+			local parsed = false
+			local data = nil
+			if raw then
+				parsed, data = pcall(json.parse, raw)
+			end
+			if parsed and type(data) == "table" then
+				for mpath, node in pairs(data) do
+					if type(node) == "table" and type(node.title) == "string" then
+						local segs = {}
+						for seg in mpath:gmatch("[^/]+") do segs[#segs + 1] = seg end
+						if #segs >= 2 and segs[1] == "admin" and not segs[2]:match("_api$") then
+							local owner = nil
+							if type(node.depends) == "table" and type(node.depends.acl) == "table" then
+								for _, a in ipairs(node.depends.acl) do
+									if type(a) == "string" and a:match("^luci%-app%-") then owner = a; break end
+								end
+							end
+							if not owner then
+								local fpk = fname:match("^(luci%-app%-[%w%-]+)%.json$")
+								if fpk then owner = fpk end
+							end
+							if owner and pkgs[owner] then
+								local url = "admin/" .. segs[2]
+								if #segs >= 3 and not (type(node.action) == "table" and node.action.type == "alias") then
+									-- 分组下的直属页面 (如 admin/services/upnp) 取到第 3 段
+									if not (type(node.action) == "table" and node.action.type == "firstchild") then
+										url = "admin/" .. segs[2] .. "/" .. segs[3]
+									end
+								end
+								if #segs == 2 then url = "admin/" .. segs[2] end
+								local order = tonumber(node.order) or 9999
+								local cur = acc[owner]
+								if not cur or order < cur.order then
+									acc[owner] = { title = node.title, url = url, order = order }
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
 end
 
-local function pid_running(name)
-	local p = io.popen("pidof " .. name .. " 2>/dev/null")
-	local out = p and p:read("*a") or ""
-	if p then p:close() end
-	out = out:gsub("%s+", "")
-	return out ~= ""
+-- ---------------------------------------------------------------------------
+-- 老式代理插件 (passwall / openclash / ssr-plus ...) 的菜单解锁判据
+-- 与参考固件一致: /etc/config/Outofnetwork 以 "ok" 开头才注册菜单
+-- ---------------------------------------------------------------------------
+local function out_of_network_unlocked()
+	local raw = fs.readfile("/etc/config/Outofnetwork") or ""
+	return raw:match("^ok") ~= nil
 end
 
--- 运行状态探测: procd 服务用 /etc/init.d/<name> running, 其它用 pidof
-local function probe_running(svc, use_cache)
-	local cache = use_cache and read_state_cache() or {}
-	if use_cache and cache[svc.name] then
-		return cache[svc.name].running == 1
-	end
-	local running = false
-	if svc.running == "procd" then
-		running = (sys.call(init_path(svc.name) .. " running >/dev/null 2>&1") == 0)
-	end
-	if not running then
-		running = pid_running(svc.name)
-	end
-	if use_cache then
-		cache[svc.name] = { ts = os.time(), running = running and 1 or 0 }
-		write_state_cache(cache)
-	end
-	return running
+local function controller_uses_outofnetwork(pkg)
+	local base = pkg:gsub("^luci%-app%-", "")
+	local fpath = "/usr/lib/lua/luci/controller/" .. base .. ".lua"
+	local body = fs.read(fpath)
+	if not body then return false end
+	return body:find("/etc/config/Outofnetwork", 1, true) ~= nil
 end
 
-local function service_item(s, use_cache)
-	local present = fs.access(init_path(s.name)) and true or false
-	local enabled = present and is_enabled(s.name) or false
-	local running = false
-	if present then
-		running = probe_running(s, use_cache)
+-- ---------------------------------------------------------------------------
+-- 汇总
+-- ---------------------------------------------------------------------------
+local function build_plugins()
+	local pkgs = read_pkg_db()
+	local acc = {}
+	local from_tree = false
+	local tok, terr = pcall(function()
+		from_tree = collect_from_tree(acc)
+	end)
+	if not tok or not from_tree then
+		collect_from_menu_d(acc, pkgs)
 	end
-	return {
-		name     = s.name,
-		desc     = s.desc,
-		group    = s.group,
-		critical = s.critical and true or false,
-		present  = present and 1 or 0,
-		enabled  = enabled and 1 or 0,
-		running  = running and 1 or 0,
-	}
-end
+	-- 两种来源都补上 Lua 控制器解析 (menu.d 不含 passwall/mwpw 这类老式插件)
+	pcall(function() collect_from_lua_controllers(acc, pkgs) end)
 
-function api_service_list()
+	local unlocked = out_of_network_unlocked()
 	local out = {}
-	for _, s in ipairs(SERVICES) do
-		out[#out + 1] = service_item(s, true)
+	for pkg, p in pairs(pkgs) do
+		local name = pkg:sub(10)  -- strip "luci-app-"
+		if not HIDE_PKG[pkg] and not HIDE_NAME[name] then
+			local info = acc[pkg]
+			local locked = false
+			if not info and controller_uses_outofnetwork(pkg) and not unlocked then
+				locked = true
+			end
+			local title = info and info.title or name
+			-- 有翻译就翻一下 (菜单树里给的是原文, 前端 _() 也能翻, 这里先翻便于接口直读)
+			if title and title ~= "" then
+				pcall(function() title = i18n.translate(title) end)
+			end
+			if info or locked or p.desc ~= "" then
+				out[#out + 1] = {
+					pkg     = pkg,
+					name    = name,
+					title   = title,
+					version = p.version or "",
+					desc    = p.desc or "",
+					url     = info and info.url or nil,
+					order   = info and info.order or 9999,
+					locked  = locked and 1 or 0,
+					hasurl  = info and 1 or 0,
+				}
+			end
+		end
 	end
+
 	table.sort(out, function(a, b)
-		local ga, gb = GROUP_ORDER[a.group] or 9, GROUP_ORDER[b.group] or 9
-		if ga ~= gb then return ga < gb end
-		return a.name < b.name
+		if a.order ~= b.order then return a.order < b.order end
+		return a.pkg < b.pkg
 	end)
-	reply_ok({ services = out, ts = os.time() })
+	return out, pkgs
 end
 
-local VALID_ACTIONS = {
-	start   = true,
-	stop    = true,
-	restart = true,
-	reload  = true,
-	enable  = true,
-	disable = true,
-}
-
-local ACTION_ZH = {
-	start = "启动", stop = "停止", restart = "重启",
-	reload = "重载", enable = "开启自启", disable = "关闭自启",
-}
-
-function api_service_ctl()
-	if not post_only() then return end
-
-	local name = http.formvalue("name") or ""
-	local action = http.formvalue("action") or ""
-	local svc = find_service(name)
-	if not svc then
-		reply_error("服务不存在或不允许操作")
-		return
-	end
-	if not VALID_ACTIONS[action] then
-		reply_error("不支持的操作")
-		return
-	end
-	local path = init_path(name)
-	if not fs.access(path) then
-		reply_error("服务脚本不存在: " .. name)
-		return
-	end
-	if svc.critical and action == "stop" then
-		reply_error("该服务为关键服务，不允许停止，请使用重启")
-		return
-	end
-	if action == "reload" then
-		local body = fs.readfile(path) or ""
-		if not body:find("reload") then
-			reply_error("该服务不支持重载，请使用重启")
-			return
-		end
-	end
-
-	-- 参考 mwfiles share_service: /etc/init.d/<svc> <action>, 30s 超时
-	local code = sys.call(string.format("timeout 30 %s %s >/dev/null 2>&1", path, action))
-
-	-- 清该服务状态缓存, 立即重新探测
-	local cache = read_state_cache()
-	cache[name] = nil
-	write_state_cache(cache)
-
-	local item = service_item(svc, false)
-
-	if code ~= 0 then
-		if (action == "start" or action == "restart") and item.running ~= 1 then
-			reply_error("服务没能启动，请到「系统 → 启动项」或日志里查看原因", 2)
-			return
-		end
-		if action == "enable" or action == "disable" then
-			reply_error(string.format("%s失败 (exit %s)", ACTION_ZH[action] or action, tostring(code)))
-			return
-		end
-		if action == "stop" or action == "reload" then
-			reply_error(string.format("%s失败 (exit %s)", ACTION_ZH[action] or action, tostring(code)))
-			return
-		end
-		reply_error(string.format("执行 %s 失败 (exit %s)", action, tostring(code)))
-		return
-	end
-
-	reply_ok({ service = item, action = action })
+function api_plugin_list()
+	local out, pkgs = build_plugins()
+	local installed = 0
+	for _ in pairs(pkgs) do installed = installed + 1 end
+	reply({ code = 2000, ok = true, plugins = out, total = #out, installed = installed, ts = os.time() })
 end

@@ -1292,13 +1292,14 @@ header {
 
 	.sidebar_version {
 		flex-shrink: 0;
-		margin-top: auto;
+		margin-top: 0;
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		gap: 7px;
-		padding: 11px 16px;
-		border-top: 1px solid var(--border-color-low, rgba(128, 128, 128, .22));
+		padding: 2px 16px 12px;
+		border-top: 0;
+		border-bottom: 1px solid var(--border-color-low, rgba(128, 128, 128, .22));
 		color: var(--text-color-low, #6b7280);
 		font-size: 12px;
 		line-height: 1.4;
@@ -1318,7 +1319,7 @@ header {
 
 	:root:not([data-darkmode="true"]) .sidebar_version {
 		color: #6b7280;
-		border-top-color: rgba(107, 114, 128, .2);
+		border-bottom-color: rgba(107, 114, 128, .2);
 	}
 
 	.top-navbar .top-navbar-brand {
@@ -1804,6 +1805,10 @@ header {
 
 .menu-icon-fwx_wireless:before {
 	--menu-icon-image: url('icons/fwx_wireless.svg');
+}
+
+.menu-icon-fwx_services:before {
+	--menu-icon-image: url('icons/fwx_services.svg');
 }
 
 .menu-icon-fwx_tower:before {

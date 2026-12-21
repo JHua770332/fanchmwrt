@@ -10,6 +10,7 @@ on:
       - 'target/linux/mediatek/patches-6.12/970-usb-serial-option-add-5g-modem-ids.patch'
       - 'target/linux/mediatek/filogic/base-files/**'
       - 'package/fcm/luci-theme-fanchmwrt/**'
+      - 'feeds_patches/**'
       - '.github/workflows/build-zx7981pm.yml'
 
 permissions:
@@ -57,6 +58,32 @@ jobs:
             echo "已移除 -Werror: $f"
           done
           ./scripts/feeds install -a
+          # 覆盖 feeds 中的 LuCI 页面 (仪表盘温度显示等补丁)
+          # 注意: feeds_patches/fanchmwrt/... 对应 feeds/fanchmwrt/..., 但 ./scripts/feeds install -a 会
+          # 把包软链到 feeds/<pkgname>/...; 这里按 package name 找到真实目录再覆盖, 不依赖目录命名
+          if [ -d feeds_patches ]; then
+            for sub in feeds_patches/*; do
+              [ -d "$sub" ] || continue
+              feed="$(basename "$sub")"
+              for pkg in "$sub"/*; do
+                [ -d "$pkg" ] || continue
+                name="$(basename "$pkg")"
+                hit=""
+                for cand in "feeds/$feed/$name" "feeds/$feed/$feed/$name"; do
+                  if [ -d "$cand" ]; then hit="$cand"; break; fi
+                done
+                if [ -z "$hit" ]; then
+                  hit="$(find "feeds/$feed" -maxdepth 3 -type d -name "$name" 2>/dev/null | head -1)"
+                fi
+                if [ -n "$hit" ]; then
+                  cp -fr "$pkg"/. "$hit"/
+                  echo "=== feeds_patches 覆盖: $pkg -> $hit ==="
+                else
+                  echo "::: feeds_patches 未找到目标: $feed/$name"
+                fi
+              done
+            done
+          fi
 
       - name: Configure target
         run: |
@@ -69,6 +96,15 @@ jobs:
           make defconfig
           echo "=== 确认设备已选中 ==="
           grep -E "CONFIG_TARGET_mediatek_filogic_DEVICE" .config
+
+      - name: Verify patched dashboard page
+        run: |
+          f="$(find feeds -path '*luci-app-fwx-dashboard/luasrc/view/fwx_dashboard/dashboard.htm' | head -1)"
+          echo "dashboard.htm = $f"
+          test -n "$f"
+          n="$(grep -c "renderJhwrtTemp\|jhwrt-temp-tip" "$f" || true)"
+          echo "dashboard 温度补丁命中行数: $n"
+          [ "${n:-0}" -ge 2 ] || { echo "dashboard 温度补丁未生效"; exit 1; }
 
       - name: Build firmware
         id: build
@@ -145,8 +181,8 @@ jobs:
         if: success()
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: ZX7981PM 固件 v1.0.0
+          tag_name: JHWRT261221-1.0.1
+          name: ZX7981PM 固件 JHWRT261221-1.0.1
           draft: false
           prerelease: false
           files: |
@@ -157,6 +193,14 @@ jobs:
             ## 启明智显 ZX7981PM 固件 (FanchmWrt)
 
             适配 MediaTek MT7981B 5G CPE 路由器, 基于 FanchmWrt (OpenWrt)。
+
+            **固件版本**: `JHWRT261221-1.0.1` (2026-12-21)
+
+            ### 本次更新
+            - **网络拓扑**: 网络设置中新增「网络拓扑」页面, 可视化展示上游出口 (5G / WAN / WiFi 中继)、LAN 端口、2.4G / 5G WiFi、在线终端与实时速率
+            - **服务项**: 高级设置中新增「服务项」页面, 可查看后台服务运行状态并一键启动 / 停止 / 重启, 支持开机自启开关
+            - **仪表盘温度**: 默认显示最高温度 (CPU / WiFi / 5G 模组中的最大值), 鼠标悬停时展开显示 CPU 温度、WiFi 温度、5G 模组温度明细
+            - **左下角版本号**: 侧边栏左下角显示固件版本 `JHWRT261221-1.0.1`
 
             ### 硬件规格
             - SoC: MT7981B (双核 A53 1.3GHz)

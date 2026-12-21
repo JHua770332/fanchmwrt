@@ -1290,6 +1290,37 @@ header {
 		display: none;
 	}
 
+	.sidebar_version {
+		flex-shrink: 0;
+		margin-top: auto;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 7px;
+		padding: 11px 16px;
+		border-top: 1px solid var(--border-color-low, rgba(128, 128, 128, .22));
+		color: var(--text-color-low, #6b7280);
+		font-size: 12px;
+		line-height: 1.4;
+		letter-spacing: .2px;
+		white-space: nowrap;
+		user-select: none;
+	}
+
+	.sidebar_version_dot {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: #22c55e;
+		box-shadow: 0 0 0 2px rgba(34, 197, 94, .2);
+		flex-shrink: 0;
+	}
+
+	:root:not([data-darkmode="true"]) .sidebar_version {
+		color: #6b7280;
+		border-top-color: rgba(107, 114, 128, .2);
+	}
+
 	.top-navbar .top-navbar-brand {
 		display: none;
 	}

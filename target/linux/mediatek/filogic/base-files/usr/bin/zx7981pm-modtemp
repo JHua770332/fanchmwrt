@@ -1,0 +1,162 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# zx7981pm-modtemp —— 5G 模组温度 (AT+QTEMP) 缓存读取, 供仪表盘温度卡使用。
+#
+# 设计 (与 zx7981pm-simstat 同款缓存策略, 避免页面 3 秒轮询把 AT 口占满):
+#   - 缓存 /tmp/zx7981pm-modtemp.cache: 首行 "ts|cpu|wifi|mod", 字段为整数字符串, 读不到为空
+#   - CACHE_TTL 秒内直接回缓存; 过期但 STALE_OK 秒内先回旧缓存并后台异步刷新
+#   - 刷新互斥锁 /tmp/zx7981pm-modtemp.lock (目录+pid), 同一时刻只允许一个进程读 AT
+#   - 输出单行 JSON: {"ok":1,"ts":...,"cpu":..,"wifi":..,"module":..} (读不到给 -1)
+#
+# 温度来源:
+#   cpu    /sys/class/thermal/thermal_zone*/temp (毫摄氏度, 取 20~120℃ 的合理值)
+#   wifi   /sys/class/ieee80211/phy*/temperature (mt76 不提供时尝试 hwmon temp1_input)
+#   module AT+QTEMP (Quectel RM500U 返回 "+QTEMP: 40,39,42,40,0,0", 取 10~110 的合法值)
+#
+# 用法: zx7981pm-modtemp [--refresh]
+
+. /usr/lib/zx7981pm-sim.sh
+
+CACHE="/tmp/zx7981pm-modtemp.cache"
+LOCK="/tmp/zx7981pm-modtemp.lock"
+CACHE_TTL=12
+STALE_OK=90
+ATTMO=3
+
+[ "$1" = "--refresh" ] && IS_REFRESH=1 || IS_REFRESH=0
+
+lock_alive() {
+	local p
+	[ -d "$LOCK" ] || return 1
+	p=$(cat "$LOCK/pid" 2>/dev/null)
+	case "$p" in ''|*[!0-9]*) return 1 ;; esac
+	[ -d "/proc/$p" ] && return 0
+	return 1
+}
+
+emit() {
+	printf '{"ok":1,"ts":%s,"cpu":%s,"wifi":%s,"module":%s}\n' \
+		"$(date +%s)" "${1:--1}" "${2:--1}" "${3:--1}"
+}
+
+read_cache() {
+	c_ts=""; c_cpu=""; c_wifi=""; c_mod=""
+	if [ -f "$CACHE" ]; then
+		IFS='|' read -r c_ts c_cpu c_wifi c_mod < "$CACHE" 2>/dev/null
+	fi
+	now=$(date +%s)
+	cache_age=999999
+	case "$c_ts" in ''|*[!0-9]*) ;; *) cache_age=$((now - c_ts)) ;; esac
+}
+
+valid_num() {
+	case "$1" in
+		''|*[!0-9-]*) return 1 ;;
+	esac
+	[ "$1" -ge 0 ] && [ "$1" -le 150 ]
+}
+
+# ---------------- 温度采集 ----------------
+read_cpu() {
+	local t v
+	for t in /sys/class/thermal/thermal_zone*/temp; do
+		[ -r "$t" ] || continue
+		v=$(cat "$t" 2>/dev/null | tr -cd '0-9-')
+		[ -n "$v" ] || continue
+		# 毫摄氏度 -> 摄氏度
+		if [ "$v" -gt 1000 ] 2>/dev/null; then
+			v=$((v / 1000))
+		else
+			# 已经是摄氏度 (部分内核) 也接受
+			:
+		fi
+		if [ "$v" -ge 20 ] && [ "$v" -le 120 ]; then
+			printf '%s' "$v"
+			return 0
+		fi
+	done
+	return 1
+}
+
+read_wifi() {
+	local t v
+	for t in /sys/class/ieee80211/phy*/temperature; do
+		[ -r "$t" ] || continue
+		v=$(cat "$t" 2>/dev/null | tr -cd '0-9-')
+		valid_num "$v" && { printf '%s' "$v"; return 0; }
+	done
+	for t in /sys/class/ieee80211/phy*/device/hwmon/hwmon*/temp1_input; do
+		[ -r "$t" ] || continue
+		v=$(cat "$t" 2>/dev/null | tr -cd '0-9-')
+		[ -n "$v" ] || continue
+		[ "$v" -gt 1000 ] 2>/dev/null && v=$((v / 1000))
+		valid_num "$v" && { printf '%s' "$v"; return 0; }
+	done
+	return 1
+}
+
+read_modem() {
+	local out tmp
+	out=$(sim_at 'AT+QTEMP' "$ATTMO" 2>/dev/null) || return 1
+	# Quectel +QTEMP: 40,39,42,40,0,0  (可能多行 / 带引号)
+	tmp=$(printf '%s\n' "$out" | sed -n 's/^+QTEMP:[[:space:]]*//p' | head -1 | tr -cd '0-9,\n')
+	[ -n "$tmp" ] || return 1
+	local v
+	for v in $(printf '%s' "$tmp" | tr ',' ' '); do
+		case "$v" in ''|*[!0-9]*) continue ;; esac
+		if [ "$v" -gt 10 ] && [ "$v" -lt 110 ]; then
+			printf '%s' "$v"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# ---------------- 主流程 ----------------
+read_cache
+if [ "$IS_REFRESH" = "0" ] && [ -n "$c_cpu$c_wifi$c_mod" ]; then
+	if [ "$cache_age" -le "$CACHE_TTL" ]; then
+		emit "$c_cpu" "$c_wifi" "$c_mod"
+		exit 0
+	fi
+	if [ "$cache_age" -le "$STALE_OK" ]; then
+		# 先回旧缓存, 后台异步刷新
+		if ! lock_alive; then
+			( /usr/bin/zx7981pm-modtemp --refresh >/dev/null 2>&1 & )
+		fi
+		emit "$c_cpu" "$c_wifi" "$c_mod"
+		exit 0
+	fi
+fi
+
+# 抢刷新锁
+if ! mkdir "$LOCK" 2>/dev/null; then
+	if lock_alive; then
+		read_cache
+		[ "$IS_REFRESH" = "1" ] && exit 0
+		[ -n "$c_cpu$c_wifi$c_mod" ] && emit "$c_cpu" "$c_wifi" "$c_mod" || emit -1 -1 -1
+		exit 0
+	fi
+	rm -rf "$LOCK" 2>/dev/null
+	mkdir "$LOCK" 2>/dev/null || { [ "$IS_REFRESH" = "1" ] && exit 0; emit -1 -1 -1; exit 0; }
+fi
+echo $$ > "$LOCK/pid" 2>/dev/null
+trap 'rm -rf "$LOCK" 2>/dev/null' EXIT INT TERM
+
+# 抢到锁后再看一次缓存 (可能刚被别的进程刷新)
+read_cache
+if [ "$IS_REFRESH" = "0" ] && [ -n "$c_cpu$c_wifi$c_mod" ] && [ "$cache_age" -le "$CACHE_TTL" ]; then
+	emit "$c_cpu" "$c_wifi" "$c_mod"
+	exit 0
+fi
+
+CPU=$(read_cpu); [ -n "$CPU" ] || CPU=-1
+WIFI=$(read_wifi); [ -n "$WIFI" ] || WIFI=-1
+MOD=$(read_modem); [ -n "$MOD" ] || MOD=-1
+now=$(date +%s)
+printf '%s|%s|%s|%s\n' "$now" "$CPU" "$WIFI" "$MOD" > "$CACHE.tmp" 2>/dev/null && mv "$CACHE.tmp" "$CACHE" 2>/dev/null
+
+[ "$IS_REFRESH" = "1" ] && exit 0
+emit "$CPU" "$WIFI" "$MOD"
+exit 0

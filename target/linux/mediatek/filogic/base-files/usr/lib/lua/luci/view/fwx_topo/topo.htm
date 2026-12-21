@@ -1,0 +1,429 @@
+<%+header%>
+<% local json = require "luci.jsonc" %>
+<link rel="stylesheet" href="<%=resource%>/css/common.css?v=1.0">
+<script src="<%=resource%>/jquery-3.7.1.min.js?v=1.0"></script>
+<script src="<%=resource%>/common.js?v=1.0"></script>
+<style>
+/* ===== 网络拓扑 (网络设置 -> 网络拓扑) ===== */
+.topo-page { max-width: 980px; margin: 0 auto; }
+.topo-card { max-width: none; }
+.topo-desc { margin: 0 0 14px; line-height: 1.7; }
+.topo-updated { float: right; font-size: 12px; color: #6b7280; font-weight: 400; }
+[data-darkmode="true"] .topo-updated { color: silver; }
+
+.topo-wrap { display: flex; flex-direction: column; align-items: center; gap: 0; padding: 6px 0 2px; }
+.topo-node {
+  position: relative;
+  width: 100%;
+  max-width: 420px;
+  border: 1px solid rgba(128,128,128,.3);
+  border-radius: 12px;
+  padding: 12px 16px;
+  background: rgba(128,128,128,.04);
+  transition: border-color .2s, box-shadow .2s, transform .2s;
+}
+[data-darkmode="true"] .topo-node { background: rgba(255,255,255,.03); border-color: rgba(255,255,255,.16); }
+.topo-node.down { opacity: .62; }
+.topo-node.primary { border-color: rgba(72,118,219,.55); }
+.topo-node-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.topo-node-ic {
+  flex: none; width: 34px; height: 34px; border-radius: 10px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(72,118,219,.13); color: #4776db;
+}
+[data-darkmode="true"] .topo-node-ic { background: rgba(110,145,240,.18); color: #8fb0ff; }
+.topo-node-ic svg { width: 19px; height: 19px; }
+.topo-node-ic.green { background: rgba(16,185,129,.14); color: #10b981; }
+.topo-node-ic.cyan { background: rgba(6,182,212,.14); color: #0891b2; }
+.topo-node-ic.purple { background: rgba(139,92,246,.14); color: #7c3aed; }
+[data-darkmode="true"] .topo-node-ic.green { color: #34d399; }
+[data-darkmode="true"] .topo-node-ic.cyan { color: #22d3ee; }
+[data-darkmode="true"] .topo-node-ic.purple { color: #a78bfa; }
+.topo-node-title { font-size: 14px; font-weight: 600; line-height: 1.3; }
+.topo-node-sub { font-size: 12px; color: #6b7280; margin-top: 1px; }
+[data-darkmode="true"] .topo-node-sub { color: silver; }
+.topo-node-body { font-size: 12.5px; line-height: 1.7; }
+.topo-kv { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.topo-kv .k { color: #6b7280; }
+[data-darkmode="true"] .topo-kv .k { color: silver; }
+.topo-kv .v { font-weight: 600; font-variant-numeric: tabular-nums; }
+.topo-badge { display: inline-block; padding: 0 8px; border-radius: 10px; font-size: 11px; line-height: 18px; background: rgba(128,128,128,.16); margin-left: 6px; vertical-align: 1px; }
+.topo-badge.ok { background: rgba(16,185,129,.16); color: #059669; }
+.topo-badge.warn { background: rgba(245,158,11,.16); color: #b45309; }
+.topo-badge.off { background: rgba(128,128,128,.16); color: #6b7280; }
+[data-darkmode="true"] .topo-badge.ok { color: #34d399; }
+[data-darkmode="true"] .topo-badge.warn { color: #fbbf24; }
+[data-darkmode="true"] .topo-badge.off { color: silver; }
+
+/* 连接线 */
+.topo-link { position: relative; width: 100%; height: 34px; display: flex; align-items: center; justify-content: center; }
+.topo-link.v::before {
+  content: ""; display: block; width: 2px; height: 100%;
+  background: linear-gradient(180deg, rgba(72,118,219,.15), rgba(72,118,219,.65), rgba(72,118,219,.15));
+}
+.topo-link.v.active::before { background: linear-gradient(180deg, rgba(72,118,219,.25), #4776db, rgba(72,118,219,.25)); }
+.topo-link-label {
+  position: absolute; left: 50%; transform: translateX(-50%);
+  padding: 1px 8px; border-radius: 10px; font-size: 11px;
+  background: var(--background-color-high, #fff); color: #6b7280;
+  border: 1px solid rgba(128,128,128,.22); white-space: nowrap;
+}
+[data-darkmode="true"] .topo-link-label { background: #1c222c; color: silver; border-color: rgba(255,255,255,.14); }
+.topo-link.v .topo-link-label { background: var(--background-color-high, #fff); }
+
+/* 下游分支 */
+.topo-branch { width: 100%; }
+.topo-branch-line { position: relative; height: 22px; }
+.topo-branch-line::before {
+  content: ""; position: absolute; left: 16%; right: 16%; top: 50%; height: 2px;
+  background: rgba(72,118,219,.45);
+}
+.topo-branch-line::after {
+  content: ""; position: absolute; left: 50%; top: 0; width: 2px; height: 100%;
+  background: rgba(72,118,219,.45);
+}
+.topo-downs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; position: relative; }
+.topo-downs .topo-node { max-width: none; }
+.topo-downs .topo-node::before {
+  content: ""; position: absolute; left: 50%; top: -22px; width: 2px; height: 22px;
+  background: rgba(72,118,219,.45);
+}
+.topo-downs .topo-node { margin-top: 0; }
+.topo-downs .topo-node > .stub { position: absolute; left: 50%; top: -22px; width: 2px; height: 22px; background: rgba(72,118,219,.45); display: none; }
+
+/* 端口小格 */
+.topo-ports { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.topo-port { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; padding: 3px 8px; border-radius: 6px; background: rgba(128,128,128,.07); }
+.topo-port .pname { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.topo-port .pdot { width: 7px; height: 7px; border-radius: 50%; background: #9ca3af; flex: none; }
+.topo-port .pdot.on { background: #10b981; box-shadow: 0 0 0 2px rgba(16,185,129,.18); }
+.topo-port .pspd { color: #6b7280; font-variant-numeric: tabular-nums; }
+[data-darkmode="true"] .topo-port .pspd { color: silver; }
+
+/* 终端列表 */
+.topo-clients { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 10px; }
+.topo-client { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border-radius: 10px; border: 1px solid rgba(128,128,128,.24); background: rgba(128,128,128,.04); min-width: 0; }
+[data-darkmode="true"] .topo-client { background: rgba(255,255,255,.03); border-color: rgba(255,255,255,.14); }
+.topo-client-ic { flex: none; width: 32px; height: 32px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; background: rgba(72,118,219,.12); color: #4776db; }
+.topo-client-ic.wifi { background: rgba(6,182,212,.14); color: #0891b2; }
+[data-darkmode="true"] .topo-client-ic { color: #8fb0ff; }
+[data-darkmode="true"] .topo-client-ic.wifi { color: #22d3ee; }
+.topo-client-ic svg { width: 17px; height: 17px; }
+.topo-client-info { min-width: 0; flex: 1; }
+.topo-client-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.topo-client-addr { font-size: 11.5px; color: #6b7280; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+[data-darkmode="true"] .topo-client-addr { color: silver; }
+.topo-client-tag { flex: none; font-size: 11px; padding: 1px 7px; border-radius: 9px; background: rgba(128,128,128,.14); color: #6b7280; }
+.topo-client-tag.wifi { background: rgba(6,182,211,.13); color: #0891b2; }
+[data-darkmode="true"] .topo-client-tag { color: silver; }
+[data-darkmode="true"] .topo-client-tag.wifi { color: #22d3ee; }
+.topo-empty { padding: 18px 8px; text-align: center; color: #6b7280; font-size: 13px; grid-column: 1 / -1; }
+[data-darkmode="true"] .topo-empty { color: silver; }
+.topo-err { color: #f87171; font-size: 13px; padding: 10px 0; }
+.topo-skel { color: #6b7280; font-size: 13px; }
+
+.topo-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; font-size: 12px; color: #6b7280; justify-content: center; }
+[data-darkmode="true"] .topo-legend { color: silver; }
+.topo-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: 0; }
+.topo-legend i.on { background: #10b981; }
+.topo-legend i.off { background: #9ca3af; }
+
+@media (max-width: 760px) {
+  .topo-downs { grid-template-columns: 1fr; }
+  .topo-branch-line { display: none; }
+  .topo-downs .topo-node::before { display: none; }
+  .topo-downs .topo-node { border-left: 2px solid rgba(72,118,219,.45); border-radius: 10px; }
+  .topo-node { max-width: none; }
+}
+</style>
+
+<div class="topo-page">
+  <div class="fwx-form-card topo-card">
+    <div class="form-title">网络拓扑 <span class="topo-updated" id="topo-updated"></span></div>
+    <div class="form-desc topo-desc">实时显示上游出口（5G 模组 / 有线 WAN）、无线 WiFi、LAN 端口与在线终端的连接关系，每 3 秒自动刷新。</div>
+
+    <div class="topo-wrap">
+      <div class="topo-node primary" id="topo-up">
+        <div class="topo-node-head">
+          <span class="topo-node-ic" id="topo-up-ic"></span>
+          <div>
+            <div class="topo-node-title" id="topo-up-title">上游网络</div>
+            <div class="topo-node-sub" id="topo-up-sub">读取中…</div>
+          </div>
+        </div>
+        <div class="topo-node-body" id="topo-up-body"></div>
+      </div>
+
+      <div class="topo-link v" id="topo-link-up">
+        <span class="topo-link-label" id="topo-link-label">--</span>
+      </div>
+
+      <div class="topo-node" id="topo-router">
+        <div class="topo-node-head">
+          <span class="topo-node-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="13" width="19" height="7" rx="2.5"/><path d="M6 16.5h.01M10 16.5h.01M6 13V9M18 13V7"/><path d="M8.5 6.5a7 7 0 0 1 7 0"/></svg></span>
+          <div>
+            <div class="topo-node-title" id="topo-router-title">ZX7981PM</div>
+            <div class="topo-node-sub" id="topo-router-sub">本设备</div>
+          </div>
+        </div>
+        <div class="topo-node-body">
+          <div class="topo-kv">
+            <span><span class="k">LAN IP</span> <span class="v" id="topo-router-ip">--</span></span>
+            <span><span class="k">在线终端</span> <span class="v" id="topo-router-clients">--</span></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topo-branch">
+        <div class="topo-branch-line"></div>
+        <div class="topo-downs">
+          <div class="topo-node" id="topo-lan">
+            <div class="topo-node-head">
+              <span class="topo-node-ic green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 11v2M11 11v2M15 11v2M19 11v2"/></svg></span>
+              <div>
+                <div class="topo-node-title">LAN 端口</div>
+                <div class="topo-node-sub" id="topo-lan-sub">--</div>
+              </div>
+            </div>
+            <div class="topo-node-body">
+              <div class="topo-ports" id="topo-ports"></div>
+            </div>
+          </div>
+
+          <div class="topo-node" id="topo-wifi24">
+            <div class="topo-node-head">
+              <span class="topo-node-ic cyan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9.5a14 14 0 0 1 19 0"/><path d="M5.5 12.5a10 10 0 0 1 13 0"/><path d="M8.5 15.5a6 6 0 0 1 7 0"/><circle cx="12" cy="18.8" r="1.1" fill="currentColor" stroke="none"/></svg></span>
+              <div>
+                <div class="topo-node-title">WiFi 2.4G</div>
+                <div class="topo-node-sub" id="topo-w24-sub">--</div>
+              </div>
+            </div>
+            <div class="topo-node-body">
+              <div class="topo-kv">
+                <span><span class="k">SSID</span> <span class="v" id="topo-w24-ssid">--</span></span>
+                <span><span class="k">信道</span> <span class="v" id="topo-w24-ch">--</span></span>
+                <span><span class="k">终端</span> <span class="v" id="topo-w24-client">0</span></span>
+              </div>
+            </div>
+          </div>
+
+          <div class="topo-node" id="topo-wifi5">
+            <div class="topo-node-head">
+              <span class="topo-node-ic purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9.5a14 14 0 0 1 19 0"/><path d="M5.5 12.5a10 10 0 0 1 13 0"/><path d="M8.5 15.5a6 6 0 0 1 7 0"/><circle cx="12" cy="18.8" r="1.1" fill="currentColor" stroke="none"/><path d="M19.5 4.5l-2.5 2.5" stroke-dasharray="0"/></svg></span>
+              <div>
+                <div class="topo-node-title">WiFi 5G</div>
+                <div class="topo-node-sub" id="topo-w5-sub">--</div>
+              </div>
+            </div>
+            <div class="topo-node-body">
+              <div class="topo-kv">
+                <span><span class="k">SSID</span> <span class="v" id="topo-w5-ssid">--</span></span>
+                <span><span class="k">信道</span> <span class="v" id="topo-w5-ch">--</span></span>
+                <span><span class="k">终端</span> <span class="v" id="topo-w5-client">0</span></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="topo-legend">
+      <span><i class="on"></i>已连接</span>
+      <span><i class="off"></i>未连接 / 无链路</span>
+    </div>
+    <div class="topo-err" id="topo-err" style="display:none;"></div>
+  </div>
+
+  <div class="fwx-form-card topo-card">
+    <div class="form-title">在线终端 <span class="topo-badge" id="topo-client-count" style="margin-left:8px;">0</span></div>
+    <div class="form-desc topo-desc">来自 DHCP 租约、无线关联列表与主机名提示。</div>
+    <div class="topo-clients" id="topo-clients">
+      <div class="topo-empty">读取中…</div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function() {
+  var data_url = '<%=url("admin/fwx_network/topo_data")%>';
+  var timer = null;
+  var active = true;
+  var req = null;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fmtRate(bps) {
+    var b = Number(bps) || 0;
+    if (b >= 1e9) return (b / 1e9).toFixed(2) + ' Gbps';
+    if (b >= 1e6) return (b / 1e6).toFixed(1) + ' Mbps';
+    if (b >= 1e3) return Math.round(b / 1e3) + ' Kbps';
+    return Math.round(b) + ' bps';
+  }
+  function icWifi() { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9.5a14 14 0 0 1 19 0"/><path d="M5.5 12.5a10 10 0 0 1 13 0"/><path d="M8.5 15.5a6 6 0 0 1 7 0"/><circle cx="12" cy="18.8" r="1.1" fill="currentColor" stroke="none"/></svg>'; }
+  function icLan() { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="14" rx="2"/><path d="M8 3v4M16 3v4M3 12h18"/></svg>'; }
+  function icCloud() { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a4.5 4.5 0 0 1-.7-8.95A6 6 0 0 1 18 9.2 4.6 4.6 0 0 1 17.5 18z"/></svg>'; }
+  function ic5g() { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M10.5 18h3"/><path d="M10 7.5h4M10 10.5h4"/></svg>'; }
+
+  function setText(id, v) { $('#' + id).text(v == null || v === '' ? '--' : String(v)); }
+
+  function render(data) {
+    var eg = data.egress || {};
+    var cell = data.cell || {};
+    var lan = data.lan || {};
+    var wl = data.wireless || [];
+    var ports = data.ports || [];
+    var clients = data.clients || [];
+    var counts = data.counts || {};
+
+    // ---- 路由器 ----
+    setText('topo-router-title', (data.hostname || 'ZX7981PM') + ' / ZX7981PM');
+    setText('topo-router-ip', lan.ip || '--');
+    $('#topo-router-clients').text((counts.total || 0) + ' 台');
+
+    // ---- 上游 ----
+    var kind = eg.kind || 'none';
+    var upTitle = '上游网络', upSub = '未检测到默认路由', upIcon = icCloud(), upBody = '', linkLabel = '--', linkActive = false;
+    if (kind === 'cell') {
+      upTitle = '5G 模组';
+      upSub = cell.present ? (cell.model || '蜂窝模组') : '蜂窝模组';
+      upIcon = ic5g();
+      var op = cell.operator || '';
+      var rat = cell.rat || '';
+      var band = cell.band || '';
+      var sig = [];
+      if (cell.rsrp) sig.push('RSRP ' + cell.rsrp + ' dBm');
+      if (cell.rsrq) sig.push('RSRQ ' + cell.rsrq + ' dB');
+      if (cell.sinr) sig.push('SINR ' + cell.sinr + ' dB');
+      var status = cell.run == 1 ? '<span class="topo-badge ok">已联网</span>' : (cell.sim ? '<span class="topo-badge warn">' + esc(cell.sim) + '</span>' : '');
+      upBody = '<div class="topo-kv">' +
+        (op ? '<span><span class="k">运营商</span> <span class="v">' + esc(op) + '</span></span>' : '') +
+        (rat ? '<span><span class="k">网络制式</span> <span class="v">' + esc(rat) + '</span></span>' : '') +
+        (band ? '<span><span class="k">频段</span> <span class="v">' + esc(band) + '</span></span>' : '') +
+        '</div>' +
+        (sig.length ? '<div class="topo-kv"><span><span class="k">信号</span> <span class="v">' + esc(sig.join(' · ')) + '</span></span></div>' : '') +
+        (eg.ip ? '<div class="topo-kv"><span><span class="k">出口 IP</span> <span class="v">' + esc(eg.ip) + '</span></span></div>' : '') +
+        (status ? '<div style="margin-top:4px;">' + status + '</div>' : '');
+      linkLabel = '蜂窝拨号' + (eg.iface ? ' · ' + eg.iface : '');
+      linkActive = !!eg.dev;
+      $('#topo-up').toggleClass('down', cell.run != 1);
+    } else if (kind === 'wired') {
+      upTitle = '有线 WAN';
+      upSub = eg.dev || '--';
+      upIcon = icLan();
+      upBody = '<div class="topo-kv">' +
+        '<span><span class="k">接口</span> <span class="v">' + esc(eg.dev || '--') + '</span></span>' +
+        '<span><span class="k">协议</span> <span class="v">' + esc((eg.proto || '--').toUpperCase()) + '</span></span>' +
+        '</div>' +
+        '<div class="topo-kv">' +
+        '<span><span class="k">IP</span> <span class="v">' + esc(eg.ip || '--') + '</span></span>' +
+        '<span><span class="k">网关</span> <span class="v">' + esc(eg.gw || '--') + '</span></span>' +
+        '</div>';
+      linkLabel = '有线 WAN · ' + (eg.dev || '--');
+      linkActive = true;
+      $('#topo-up').removeClass('down');
+    } else if (kind === 'wifi') {
+      upTitle = '无线中继';
+      upSub = eg.dev || '--';
+      upIcon = icWifi();
+      upBody = '<div class="topo-kv"><span><span class="k">接口</span> <span class="v">' + esc(eg.dev || '--') + '</span></span><span><span class="k">IP</span> <span class="v">' + esc(eg.ip || '--') + '</span></span></div>';
+      linkLabel = '无线中继 · ' + (eg.dev || '--');
+      linkActive = true;
+      $('#topo-up').removeClass('down');
+    } else {
+      $('#topo-up').addClass('down');
+    }
+    $('#topo-up-ic').html(upIcon);
+    $('#topo-up-title').text(upTitle);
+    $('#topo-up-sub').text(upSub);
+    $('#topo-up-body').html(upBody);
+    $('#topo-link-label').text(linkLabel);
+    $('#topo-link-up').toggleClass('active', linkActive);
+
+    // ---- LAN 端口 ----
+    var onCnt = 0, portHtml = '';
+    $.each(ports, function(i, p) {
+      if (p.up) onCnt++;
+      var speed = p.up ? (p.speed > 0 ? p.speed + ' Mbps' : '已连接') : '未连接';
+      portHtml += '<div class="topo-port"><span class="pname"><i class="pdot ' + (p.up ? 'on' : '') + '"></i>' + esc(p.name) + '</span>' +
+                  '<span class="pspd">' + esc(p.role) + ' · ' + esc(speed) + '</span></div>';
+    });
+    if (!portHtml) portHtml = '<div class="topo-empty" style="padding:8px 0;">未检测到物理端口</div>';
+    $('#topo-ports').html(portHtml);
+    $('#topo-lan-sub').text(ports.length + ' 个端口 · ' + onCnt + ' 个已连接');
+    $('#topo-lan').toggleClass('down', onCnt === 0 && ports.length > 0);
+
+    // ---- WiFi ----
+    function fillWifi(band, prefix, nodeId) {
+      var b = null;
+      for (var i = 0; i < wl.length; i++) {
+        if (wl[i].band === band) { b = wl[i]; break; }
+      }
+      if (b) {
+        $('#' + prefix + '-sub').text((b.device || '') + (b.htmode ? ' · ' + b.htmode : ''));
+        $('#' + prefix + '-ssid').text(b.ssid || '--');
+        $('#' + prefix + '-ch').text(b.channel ? ('信道 ' + b.channel) : '--');
+        $('#' + prefix + '-client').text((b.clients || 0) + ' 台');
+        $('#' + nodeId).removeClass('down');
+      } else {
+        $('#' + prefix + '-sub').text('未启用');
+        $('#' + prefix + '-ssid').text('--');
+        $('#' + prefix + '-ch').text('--');
+        $('#' + prefix + '-client').text('0 台');
+        $('#' + nodeId).addClass('down');
+      }
+    }
+    fillWifi('2.4G', 'topo-w24', 'topo-wifi24');
+    fillWifi('5G', 'topo-w5', 'topo-wifi5');
+
+    // ---- 在线终端 ----
+    var ch = '';
+    $.each(clients, function(i, c) {
+      var isWifi = c.conn === 'wifi';
+      var name = c.name || (isWifi ? 'WiFi 终端' : '有线终端');
+      ch += '<div class="topo-client">' +
+        '<span class="topo-client-ic' + (isWifi ? ' wifi' : '') + '">' + (isWifi ? icWifi() : icLan()) + '</span>' +
+        '<div class="topo-client-info">' +
+          '<div class="topo-client-name" title="' + esc(name) + '">' + esc(name) + '</div>' +
+          '<div class="topo-client-addr">' + esc(c.ip || c.mac || '--') + (c.ip && c.mac ? ' · ' + esc(c.mac) : '') + '</div>' +
+        '</div>' +
+        '<span class="topo-client-tag' + (isWifi ? ' wifi' : '') + '">' + (isWifi ? 'WiFi' : '有线') + '</span>' +
+      '</div>';
+    });
+    if (!ch) ch = '<div class="topo-empty">暂无在线终端</div>';
+    $('#topo-clients').html(ch);
+    $('#topo-client-count').text((counts.total || clients.length || 0) + ' 台');
+
+    var d = new Date();
+    var pad = function(n) { return (n < 10 ? '0' : '') + n; };
+    $('#topo-updated').text('更新于 ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()));
+    $('#topo-err').hide();
+  }
+
+  function load() {
+    if (!active) return;
+    if (req) req.abort();
+    req = $.ajax({ url: data_url, dataType: 'json', cache: false, timeout: 10000 })
+      .done(function(resp) {
+        if (resp && resp.ok) {
+          render(resp);
+        } else {
+          $('#topo-err').text('读取拓扑数据失败').show();
+        }
+      })
+      .fail(function(xhr, status) {
+        if (status !== 'abort') $('#topo-err').text('读取拓扑数据失败，请稍后重试').show();
+      })
+      .always(function() {
+        req = null;
+        if (active) timer = setTimeout(load, 3000);
+      });
+  }
+
+  load();
+  $(window).on('pagehide', function() { active = false; clearTimeout(timer); if (req) req.abort(); });
+})();
+</script>
+<%+footer%>

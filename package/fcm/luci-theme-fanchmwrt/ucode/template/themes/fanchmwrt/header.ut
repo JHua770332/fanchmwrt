@@ -58,6 +58,10 @@
 			<nav class="sidebar-nav" id="theme-sidebar" aria-label="{{ _('Main menu') }}">
 				<a class="sidebar_brand" href="{{ dispatcher.build_url('admin/fwx_dashboard') }}">{{ striptags(boardinfo.hostname ?? 'FanchmWrt') }}</a>
 				<ul class="nav" id="topmenu" style="display:none"></ul>
+				<div class="sidebar_version" id="sidebar-version" title="固件版本 JHWRT261221-1.0.1 (2026-12-21)">
+					<span class="sidebar_version_dot" aria-hidden="true"></span>
+					<span class="sidebar_version_text">JHWRT261221-1.0.1</span>
+				</div>
 			</nav>
 			
 			<div class="content_panel">

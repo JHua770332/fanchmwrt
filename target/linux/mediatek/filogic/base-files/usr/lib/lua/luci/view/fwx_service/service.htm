@@ -1,208 +1,302 @@
+<%#
+ ZX7981PM 服务选项 (高级设置 -> 服务选项)
+
+ 样式/交互参考 Mwrt-c2000max 的服务页范式 (mwcloud/main.htm):
+   - 本页自带令牌, 随 html[data-darkmode] 切换日夜, 不依赖主题变量
+   - 卡片 + 胶囊状态 chip + 开关 .sw + 渐变按钮 .btn
+   - 写操作一律 POST + CSRF token; 状态每 4 秒轮询
+-%>
 <%+header%>
-<% local json = require "luci.jsonc" %>
-<link rel="stylesheet" href="<%=resource%>/css/common.css?v=1.0">
-<script src="<%=resource%>/jquery-3.7.1.min.js?v=1.0"></script>
-<script src="<%=resource%>/common.js?v=1.0"></script>
 <style>
-.svc-desc-text { margin:0 0 16px; line-height:1.7; }
-.svc-card { max-width:980px; }
-.svc-toolbar { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px; flex-wrap:wrap; }
-.svc-summary { font-size:13px; color:#6b7280; }
-[data-darkmode="true"] .svc-summary { color:silver; }
-.svc-group-title { font-size:13px; font-weight:600; margin:14px 0 8px; opacity:.85; }
-.svc-table { width:100%; border-collapse:collapse; font-size:13px; }
-.svc-table th { text-align:left; font-weight:600; padding:8px 10px; border-bottom:1px solid rgba(128,128,128,.25); white-space:nowrap; }
-.svc-table td { padding:8px 10px; border-bottom:1px solid rgba(128,128,128,.12); vertical-align:middle; }
-.svc-name { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12px; white-space:nowrap; }
-.svc-desc { min-width:150px; }
-.svc-state { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; }
-.svc-dot { width:8px; height:8px; border-radius:50%; background:#9ca3af; display:inline-block; }
-.svc-dot.on { background:#22c55e; box-shadow:0 0 0 2px rgba(34,197,94,.2); }
-.svc-state-text.on { color:#16a34a; }
-.svc-ops { display:flex; gap:6px; flex-wrap:wrap; }
-.svc-ops .btn { padding:4px 10px; font-size:12px; min-width:48px; }
-.svc-ops .btn[disabled] { opacity:.5; cursor:not-allowed; }
-.svc-switch { position:relative; display:inline-block; width:38px; height:20px; vertical-align:middle; }
-.svc-switch input { opacity:0; width:0; height:0; }
-.svc-slider { position:absolute; cursor:pointer; inset:0; background:#9ca3af; border-radius:20px; transition:.2s; }
-.svc-slider:before { content:""; position:absolute; width:16px; height:16px; left:2px; top:2px; background:#fff; border-radius:50%; transition:.2s; }
-.svc-switch input:checked + .svc-slider { background:#22c55e; }
-.svc-switch input:checked + .svc-slider:before { transform:translateX(18px); }
-.svc-switch input:disabled + .svc-slider { opacity:.55; cursor:not-allowed; }
-.svc-empty { padding:20px; text-align:center; color:#6b7280; }
-.svc-tip { margin-top:10px; font-size:12px; color:#6b7280; line-height:1.6; }
-[data-darkmode="true"] .svc-tip { color:silver; }
-@media (max-width: 760px) {
-  .svc-table thead { display:none; }
-  .svc-table tr { display:block; border:1px solid rgba(128,128,128,.2); border-radius:8px; margin-bottom:10px; padding:8px; }
-  .svc-table td { display:block; border:none; padding:4px 6px; }
-  .svc-table td:before { content:attr(data-label) "："; opacity:.65; }
+#svc{--fg:#1a1f36;--mu:rgba(26,31,54,.62);--fa:rgba(26,31,54,.4);--cd:rgba(255,255,255,.66);--cd2:rgba(255,255,255,.55);--bd:rgba(15,23,42,.09);--ac:#4f5bea;--acs:rgba(79,91,234,.1);--ok:#16a06b;--oks:rgba(22,160,107,.12);--wn:#c27410;--wns:rgba(230,140,10,.13);--er:#d9392f;--ers:rgba(217,57,47,.1);--sh:0 1px 2px rgba(15,23,42,.04),0 8px 24px rgba(40,50,110,.07);
+  max-width:1200px;margin:6px 0 24px;color:var(--fg);font-size:14px;line-height:1.5}
+html[data-darkmode="true"] #svc{--fg:#e7e9f3;--mu:rgba(231,233,243,.64);--fa:rgba(231,233,243,.4);--cd:rgba(28,31,41,.62);--cd2:rgba(255,255,255,.04);--bd:rgba(255,255,255,.09);--ac:#8b94ff;--acs:rgba(139,148,255,.14);--ok:#4ade80;--oks:rgba(74,222,128,.13);--wn:#fbbf24;--wns:rgba(251,191,36,.14);--er:#fb7185;--ers:rgba(251,113,133,.14);--sh:0 1px 2px rgba(0,0,0,.3),0 10px 30px rgba(0,0,0,.28)}
+#svc *{box-sizing:border-box}
+#svc svg{display:block}
+#svc .card{background:var(--cd);border:1px solid var(--bd);border-radius:20px;box-shadow:var(--sh);-webkit-backdrop-filter:blur(16px) saturate(150%);backdrop-filter:blur(16px) saturate(150%);margin:0 0 14px}
+#svc .hero{display:flex;align-items:center;gap:16px;padding:22px 24px}
+#svc .hero .ic{flex:none;width:52px;height:52px;border-radius:16px;display:grid;place-items:center;color:#fff;background:linear-gradient(135deg,#5b8cff,#7c6cf6);box-shadow:0 8px 20px rgba(91,108,246,.32)}
+#svc .hero .ic svg{width:27px;height:27px}
+#svc .hero .t{flex:1;min-width:0}
+#svc .hero .h{margin:0;padding:0;font-size:19px;font-weight:700;letter-spacing:-.2px;color:var(--fg);line-height:1.35}
+#svc .hero p{margin:4px 0 0;color:var(--mu);font-size:13px;line-height:1.6}
+#svc .hero .ctl{flex:none;display:flex;align-items:center;gap:12px}
+#svc .chip{display:inline-flex;align-items:center;height:28px;padding:0 12px;border-radius:999px;font-size:12.5px;font-weight:600;background:var(--cd2);color:var(--mu);border:1px solid var(--bd);white-space:nowrap}
+#svc .chip.ok{background:var(--oks);color:var(--ok);border-color:transparent}
+#svc .chip.wait{background:var(--wns);color:var(--wn);border-color:transparent}
+#svc .chip.err{background:var(--ers);color:var(--er);border-color:transparent}
+#svc .sw{position:relative;flex:none;width:52px;height:30px;border-radius:99px;background:rgba(120,128,150,.4);cursor:pointer;transition:background .2s;border:0;padding:0}
+#svc .sw:after{content:"";position:absolute;left:3px;top:3px;width:24px;height:24px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:left .2s}
+#svc .sw.on{background:var(--ok)}
+#svc .sw.on:after{left:25px}
+#svc .sw:disabled{opacity:.55;cursor:default}
+#svc .sec-t{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;letter-spacing:.3px;color:var(--mu);margin:0 0 4px;padding:18px 24px 0}
+#svc .sec-t em{font-style:normal;font-weight:500;opacity:.8}
+#svc .sec-t .cnt{margin-left:auto;display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:999px;font-size:11.5px;font-weight:600;background:var(--cd2);color:var(--mu);border:1px solid var(--bd)}
+#svc .list{padding:10px 10px 12px;display:grid;gap:8px}
+#svc .row{display:flex;align-items:center;gap:14px;padding:12px 14px;border-radius:14px;background:var(--cd2);border:1px solid transparent;transition:border-color .15s,background .15s}
+#svc .row:hover{border-color:var(--bd)}
+#svc .row .dot{flex:none;width:34px;height:34px;border-radius:11px;display:grid;place-items:center;background:var(--acs);color:var(--ac);font-size:12px;font-weight:700;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:-.02em}
+#svc .row.on .dot{background:var(--oks);color:var(--ok)}
+#svc .row.crit .dot{background:var(--wns);color:var(--wn)}
+#svc .row.off .dot{background:var(--cd2);color:var(--fa)}
+#svc .row .info{flex:1;min-width:0}
+#svc .row .name{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#svc .row .nm{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;font-weight:700;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+#svc .row .desc{margin-top:2px;font-size:12.5px;color:var(--mu);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#svc .row .lk{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;padding:0 8px;height:20px;border-radius:999px;font-weight:600;white-space:nowrap}
+#svc .row .lk.run{background:var(--oks);color:var(--ok)}
+#svc .row .lk.stop{background:var(--ers);color:var(--er)}
+#svc .row .lk.none{background:var(--cd2);color:var(--fa);border:1px solid var(--bd)}
+#svc .row .lk.key{background:var(--wns);color:var(--wn)}
+#svc .row .ctl{flex:none;display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
+#svc .row .swwrap{display:flex;align-items:center;gap:6px}
+#svc .row .swwrap span{font-size:11.5px;color:var(--mu);white-space:nowrap}
+#svc .row.off .swwrap span{color:var(--fa)}
+#svc .btns{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#svc .btn{appearance:none;border:0;cursor:pointer;height:40px;padding:0 20px;border-radius:12px;font-size:14px;font-weight:600;color:#fff!important;background:linear-gradient(135deg,#4f7cff,#7c5cfc);box-shadow:0 6px 16px rgba(91,92,246,.28);transition:filter .15s,transform .1s}
+#svc .btn:hover:not(:disabled){filter:brightness(1.07)}
+#svc .btn:active:not(:disabled){transform:scale(.98)}
+#svc .btn:disabled{opacity:.5;cursor:default}
+#svc .btn.sm{height:34px;padding:0 14px;font-size:13px;border-radius:10px}
+#svc .btn.xs{height:30px;padding:0 12px;font-size:12.5px;border-radius:9px;box-shadow:none}
+#svc .btn.ghost{color:var(--fg)!important;background:var(--cd2)!important;border:1px solid var(--bd);box-shadow:none}
+#svc .btn.danger{color:var(--er)!important;background:var(--ers)!important;box-shadow:none}
+#svc .btn.go{color:var(--ok)!important;background:var(--oks)!important;box-shadow:none}
+#svc .actions{padding:14px 20px}
+#svc .btns .sp{flex:1}
+#svc .msg{font-size:12.5px;color:var(--mu);min-height:18px;line-height:1.5}
+#svc .msg.ok{color:var(--ok)}
+#svc .msg.err{color:var(--er)}
+#svc .note{display:flex;gap:10px;padding:12px 16px;border-radius:14px;background:var(--cd2);border:1px solid var(--bd);color:var(--mu);font-size:12.5px;line-height:1.7}
+#svc .note svg{flex:none;width:16px;height:16px;margin-top:3px;color:var(--fa)}
+#svc .empty{padding:26px;text-align:center;color:var(--mu);font-size:13px}
+#svc .skl{position:relative;overflow:hidden}
+#svc .skl:after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(128,128,128,.12),transparent);animation:svcsk 1.2s linear infinite}
+@keyframes svcsk{to{transform:translateX(100%)}}
+@media(max-width:760px){
+  #svc .hero{flex-wrap:wrap;padding:18px}
+  #svc .hero .ctl{width:100%;justify-content:space-between}
+  #svc .sec-t{padding:16px 16px 0}
+  #svc .row{flex-wrap:wrap;gap:10px}
+  #svc .row .ctl{width:100%;justify-content:flex-start}
+  #svc .row .desc{white-space:normal}
+  #svc .btns .sp{display:none}
 }
 </style>
 
-<div class="fwx-form-card svc-card">
-  <div class="form-title">服务项管理</div>
-  <div class="svc-desc-text">集中管理设备内的后台守护服务。可查看运行状态，一键启动 / 停止 / 重启，并可设置是否随系统开机自启（开关仅控制开机自启，不改变当前运行状态）。</div>
-
-  <div class="svc-toolbar">
-    <div class="svc-summary" id="svc-summary">正在读取服务状态...</div>
-    <div>
-      <button class="btn btn-secondary" id="svc-refresh" type="button">刷新</button>
+<div id="svc">
+  <section class="card hero">
+    <span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="10" cy="17" r="1.5" fill="currentColor" stroke="none"/></svg></span>
+    <div class="t">
+      <h1 class="h">服务选项</h1>
+      <p>集中管理设备内的后台服务：查看运行状态、一键启动 / 停止 / 重启，并用开关设置是否随系统开机自启（开关只改开机自启，不改当前运行状态）。</p>
     </div>
-  </div>
+    <div class="ctl">
+      <span class="chip" id="svc-stat">读取中…</span>
+      <button type="button" class="btn ghost sm" id="svc-refresh">刷新</button>
+    </div>
+  </section>
 
   <div id="svc-list"></div>
 
-  <div class="svc-tip">
-    说明：防火墙、网络接口、Web 管理等关键服务为保障不断网 / 不失联，仅允许重启，禁止停止；「开机自启」开关会立即写入 /etc/rc.d 并持久保存。
-  </div>
-  <div class="status-tip" id="svc-tip"></div>
+  <section class="card actions">
+    <div class="btns">
+      <span class="msg" id="svc-msg"></span>
+      <span class="sp"></span>
+      <span class="msg" id="svc-ts"></span>
+    </div>
+  </section>
+
+  <div class="note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span>防火墙、网络接口、FanchmWrt 核心服务、Web 管理界面与 RPC 守护为关键服务：为保障不断网 / 不失联，仅允许启动与重启，禁止停止。「开机自启」开关立即写入 /etc/rc.d 并持久保存。</span></div>
 </div>
 
 <script>
-(function() {
-  var list_url = '<%=url("admin/fwx_advance/service_list")%>';
-  var ctl_url  = '<%=url("admin/fwx_advance/service_ctl")%>';
-  var token    = <%=json.stringify(luci.dispatcher.context.authtoken or "")%>;
-  var timer = null;
-  var request = null;
-  var busy = false;
-  var active = true;
-  var lastData = null;
+(function () {
+  var LIST_URL = '<%=url("admin/fwx_advance/service_list")%>';
+  var CTL_URL  = '<%=url("admin/fwx_advance/service_ctl")%>';
+  var TOKEN    = <%=json.stringify(luci.dispatcher.context.authtoken or "")%>;
+  var $ = function (i) { return document.getElementById(i); };
+  var active = true, busy = false, timer = 0, last = null;
+
   var GROUP_NAMES = { modem: '5G 模组 / 蜂窝服务', network: '网络服务', system: '系统服务' };
   var GROUP_ORDER = { modem: 1, network: 2, system: 3 };
-
-  function message(text, ok) {
-    if (typeof showCommonModal === 'function') showCommonModal(text, ok ? 1500 : 2500, ok ? 'success' : 'error');
-    if (!ok) $('#svc-tip').text(text);
-  }
+  var ACTION_ZH = { start: '启动', stop: '停止', restart: '重启', reload: '重载', enable: '开启自启', disable: '关闭自启' };
 
   function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
-      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
+  }
+  function say(text, kind) {
+    var m = $('svc-msg');
+    if (!m) return;
+    m.textContent = text || '';
+    m.className = 'msg' + (kind ? ' ' + kind : '');
+  }
+  function sayStat(text, kind) {
+    var c = $('svc-stat');
+    if (!c) return;
+    c.textContent = text || '';
+    c.className = 'chip' + (kind ? ' ' + kind : '');
+  }
+  function sayTs(ts) {
+    var e = $('svc-ts');
+    if (!e) return;
+    if (!ts) { e.textContent = ''; return; }
+    var d = new Date(ts * 1000), p = function (n) { return (n < 10 ? '0' : '') + n; };
+    e.textContent = '状态更新于 ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
+  function post(data, done) {
+    var x = new XMLHttpRequest();
+    x.open('POST', CTL_URL, true);
+    x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+    x.timeout = 35000;
+    x.onload = function () {
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) {}
+      done(j || { ok: false, message: '返回内容无法识别' });
+    };
+    x.onerror = function () { done({ ok: false, message: '网络异常，操作失败' }); };
+    x.ontimeout = function () { done({ ok: false, message: '操作超时，请稍后重试' }); };
+    var body = [];
+    for (var k in data) if (Object.prototype.hasOwnProperty.call(data, k)) body.push(encodeURIComponent(k) + '=' + encodeURIComponent(data[k]));
+    body.push('token=' + encodeURIComponent(TOKEN));
+    x.send(body.join('&'));
+  }
+
+  function rowHtml(s) {
+    var run = s.running === 1, en = s.enabled === 1, present = s.present === 1;
+    var cls = 'row' + (!present ? ' off' : (run ? ' on' : ' off')) + (s.critical ? ' crit' : '');
+    var lk = !present ? '<span class="lk none">未安装</span>'
+      : (run ? '<span class="lk run">运行中</span>' : '<span class="lk stop">已停止</span>');
+    var key = (present && s.critical) ? '<span class="lk key" title="关键服务仅允许启动 / 重启，禁止停止">关键服务</span>' : '';
+    var dis = (!present || busy) ? ' disabled' : '';
+    var mainBtn = present
+      ? (run
+        ? '<button type="button" class="btn xs ' + (s.critical ? 'ghost' : 'danger') + ' svc-act" data-name="' + esc(s.name) + '" data-action="stop"' + (s.critical ? ' disabled title="关键服务不允许停止，请使用重启"' : dis) + '>停止</button>'
+        : '<button type="button" class="btn xs go svc-act" data-name="' + esc(s.name) + '" data-action="start"' + dis + '>启动</button>')
+      : '';
+    return '<div class="' + cls + '" data-name="' + esc(s.name) + '">' +
+      '<span class="dot" aria-hidden="true">' + esc((s.name || '?').slice(0, 2)) + '</span>' +
+      '<div class="info">' +
+        '<div class="name"><span class="nm">' + esc(s.name) + '</span>' + lk + key + '</div>' +
+        '<div class="desc" title="' + esc(s.desc) + '">' + esc(s.desc) + '</div>' +
+      '</div>' +
+      '<div class="ctl">' +
+        '<div class="swwrap">' +
+          '<button type="button" class="sw' + (en ? ' on' : '') + '" role="switch" aria-checked="' + (en ? 'true' : 'false') + '" aria-label="开机自启" data-name="' + esc(s.name) + '" data-autostart="1"' + ((!present || busy) ? ' disabled' : '') + '></button>' +
+          '<span>开机自启</span>' +
+        '</div>' +
+        mainBtn +
+        '<button type="button" class="btn xs ghost svc-act" data-name="' + esc(s.name) + '" data-action="restart"' + dis + '>重启</button>' +
+      '</div>' +
+    '</div>';
   }
 
   function render(data) {
-    lastData = data;
+    last = data;
     var svcs = (data && data.services) || [];
-    var html = '';
-    var curGroup = null;
-    var runningCount = 0;
+    var running = 0, enabled = 0, installed = 0;
     for (var i = 0; i < svcs.length; i++) {
-      var s = svcs[i];
-      if (s.running === 1) runningCount++;
-      if (s.group !== curGroup) {
-        if (curGroup !== null) html += '</tbody></table>';
-        curGroup = s.group;
-        html += '<div class="svc-group-title">' + esc(GROUP_NAMES[curGroup] || curGroup) + '</div>';
-        html += '<table class="svc-table" data-group="' + esc(curGroup) + '"><thead><tr>' +
-                '<th>服务标识</th><th>说明</th><th>运行状态</th><th>开机自启</th><th>操作</th>' +
-                '</tr></thead><tbody>';
-      }
-      var run = s.running === 1;
-      var en = s.enabled === 1;
-      var present = s.present === 1;
-      html += '<tr data-name="' + esc(s.name) + '">' +
-        '<td data-label="服务标识" class="svc-name">' + esc(s.name) + '</td>' +
-        '<td data-label="说明" class="svc-desc">' + esc(s.desc) + '</td>' +
-        '<td data-label="运行状态"><span class="svc-state">' +
-          '<i class="svc-dot ' + (run ? 'on' : '') + '"></i>' +
-          '<span class="svc-state-text ' + (run ? 'on' : '') + '">' + (present ? (run ? '运行中' : '已停止') : '未安装') + '</span>' +
-        '</span></td>' +
-        '<td data-label="开机自启"><label class="svc-switch">' +
-          '<input type="checkbox" class="svc-autostart" data-name="' + esc(s.name) + '" ' + (en ? 'checked ' : '') + (present ? '' : 'disabled ') + '>' +
-          '<span class="svc-slider"></span></label></td>' +
-        '<td data-label="操作"><div class="svc-ops">' +
-          '<button class="btn btn-primary svc-act" data-name="' + esc(s.name) + '" data-action="' + (run ? 'stop' : 'start') + '" ' + (present ? '' : 'disabled ') + (s.critical && run ? 'disabled title="关键服务不允许停止，请使用重启"' : '') + '>' + (run ? '停止' : '启动') + '</button>' +
-          '<button class="btn btn-secondary svc-act" data-name="' + esc(s.name) + '" data-action="restart" ' + (present ? '' : 'disabled ') + '>重启</button>' +
-        '</div></td>' +
-      '</tr>';
+      if (svcs[i].running === 1) running++;
+      if (svcs[i].enabled === 1) enabled++;
+      if (svcs[i].present === 1) installed++;
     }
-    if (curGroup !== null) html += '</tbody></table>';
-    if (html === '') html = '<div class="svc-empty">暂无可管理的服务</div>';
-    $('#svc-list').html(html);
-    $('#svc-summary').text('共 ' + svcs.length + ' 个服务，运行中 ' + runningCount + ' 个');
+    var groups = {};
+    for (var j = 0; j < svcs.length; j++) {
+      var g = svcs[j].group || 'other';
+      (groups[g] = groups[g] || []).push(svcs[j]);
+    }
+    var keys = Object.keys(groups).sort(function (a, b) { return (GROUP_ORDER[a] || 9) - (GROUP_ORDER[b] || 9); });
+    var html = '';
+    for (var k = 0; k < keys.length; k++) {
+      var gk = keys[k], arr = groups[gk];
+      var grun = 0, gen = 0;
+      for (var m = 0; m < arr.length; m++) { if (arr[m].running === 1) grun++; if (arr[m].enabled === 1) gen++; }
+      html += '<section class="card" data-group="' + esc(gk) + '">' +
+        '<div class="sec-t"><span>' + esc(GROUP_NAMES[gk] || gk) + '</span><em>运行 ' + grun + ' / ' + arr.length + ' · 自启 ' + gen + '</em>' +
+        '<span class="cnt">' + arr.length + ' 项</span></div>' +
+        '<div class="list">';
+      for (var n = 0; n < arr.length; n++) html += rowHtml(arr[n]);
+      html += '</div></section>';
+    }
+    if (!html) html = '<section class="card"><div class="empty">暂无可管理的服务</div></section>';
+    $('svc-list').innerHTML = html;
+    sayStat('运行中 ' + running + ' / 已安装 ' + installed + ' · 自启 ' + enabled, running > 0 ? 'ok' : 'wait');
+    sayTs(data && data.ts);
   }
 
-  function schedule_refresh() {
+  function skeleton() {
+    var h = '';
+    for (var i = 0; i < 6; i++) h += '<div class="row"><span class="dot skl"></span><div class="info"><div class="desc skl" style="width:' + (120 + i * 18) + 'px;height:14px;border-radius:4px"></div></div></div>';
+    $('svc-list').innerHTML = '<section class="card"><div class="list">' + h + '</div></section>';
+  }
+
+  function schedule() {
     clearTimeout(timer);
-    if (active && !busy) timer = setTimeout(refresh, 5000);
+    if (active && !busy) timer = setTimeout(refresh, 4000);
   }
 
   function refresh() {
     if (!active || busy) return;
-    request = $.ajax({ url: list_url, dataType: 'json', cache: false, timeout: 10000 })
-      .done(function(resp) {
-        if (resp && resp.code === 2000 && resp.data) {
-          render(resp.data);
-          $('#svc-tip').text('');
-        } else {
-          $('#svc-tip').text('读取服务状态失败');
-        }
-      }).fail(function(xhr, status) {
-        if (status !== 'abort') $('#svc-tip').text('读取服务状态失败');
-      }).always(function() { request = null; schedule_refresh(); });
+    clearTimeout(timer);
+    var x = new XMLHttpRequest();
+    x.open('GET', LIST_URL + '?_=' + Date.now(), true);
+    x.timeout = 10000;
+    x.onload = function () {
+      var j = null;
+      try { j = JSON.parse(x.responseText); } catch (e) {}
+      if (j && j.code === 2000 && j.data) { render(j.data); say(''); }
+      else { say('读取服务状态失败', 'err'); sayStat('读取失败', 'err'); }
+      schedule();
+    };
+    x.onerror = function () { say('读取服务状态失败', 'err'); sayStat('读取失败', 'err'); schedule(); };
+    x.ontimeout = function () { say('读取服务状态超时', 'err'); schedule(); };
+    x.send(null);
   }
 
   function doAction(name, action) {
-    if (busy) return;
+    if (busy || !name || !action) return;
     busy = true;
     clearTimeout(timer);
-    if (request) request.abort();
-    $('#svc-tip').text('正在执行 ' + action + ' ...');
-    $('#svc-list').find('button, input').prop('disabled', true);
-    $.ajax({
-      url: ctl_url,
-      type: 'POST',
-      dataType: 'json',
-      timeout: 30000,
-      data: { name: name, action: action, token: token }
-    }).done(function(resp) {
-      if (resp && resp.code === 2000) {
-        message('操作成功: ' + name + ' ' + action, true);
-        $('#svc-tip').text('');
-        busy = false;
-        refresh();
-      } else {
-        busy = false;
-        message((resp && resp.message) || '操作失败', false);
-        $('#svc-tip').text('');
-        refresh();
-      }
-    }).fail(function(xhr) {
+    say('正在' + (ACTION_ZH[action] || action) + ' ' + name + ' …');
+    sayStat('处理中…', 'wait');
+    var btns = $('svc-list').querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) btns[i].disabled = true;
+    post({ name: name, action: action }, function (j) {
       busy = false;
-      var msg = (xhr.responseJSON && xhr.responseJSON.message) || '操作失败';
-      message(msg, false);
-      $('#svc-tip').text('');
+      if (j && j.code === 2000) {
+        say(name + ' ' + (ACTION_ZH[action] || action) + '成功', 'ok');
+      } else {
+        say((j && (j.message || j.error)) || '操作失败', 'err');
+      }
       refresh();
     });
   }
 
-  $('#svc-list').on('click', '.svc-act', function() {
-    var name = $(this).data('name');
-    var action = $(this).data('action');
-    if (!name || !action) return;
-    doAction(name, action);
+  $('svc-list').addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('button') : null;
+    if (!b || b.disabled) return;
+    if (b.getAttribute('data-autostart') === '1') {
+      var nm = b.getAttribute('data-name');
+      var on = !(b.classList.contains('on'));
+      if (!nm) return;
+      doAction(nm, on ? 'enable' : 'disable');
+      return;
+    }
+    if (b.classList.contains('svc-act')) {
+      doAction(b.getAttribute('data-name'), b.getAttribute('data-action'));
+    }
   });
 
-  $('#svc-list').on('change', '.svc-autostart', function() {
-    var name = $(this).data('name');
-    var action = this.checked ? 'enable' : 'disable';
-    if (!name) return;
-    doAction(name, action);
-  });
-
-  $('#svc-refresh').on('click', function() {
+  $('svc-refresh').addEventListener('click', function () {
     if (!busy) { clearTimeout(timer); refresh(); }
   });
+  window.addEventListener('pagehide', function () { active = false; clearTimeout(timer); });
 
-  $(window).on('pagehide', function() {
-    active = false;
-    clearTimeout(timer);
-    if (request) request.abort();
-  });
-
+  skeleton();
   refresh();
 })();
 </script>

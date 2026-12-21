@@ -1,12 +1,17 @@
 -- SPDX-License-Identifier: GPL-2.0-or-later
 --
--- 服务项管理 (高级设置 -> 服务项)
+-- 服务选项 (高级设置 -> 服务选项)
 --
--- 页面:
---   admin/fwx_advance/service       服务项 (列表 + 运行状态 + 开机自启 + 启动/停止/重启)
--- 接口 (leaf, 不在菜单显示):
---   admin/fwx_advance/service_list  call  api_service_list  读取白名单服务状态 JSON
---   admin/fwx_advance/service_ctl   post  api_service_ctl   启停/自启控制 (POST + token, 由 post() 入口强制)
+-- 参考 Mwrt-c2000max (mwcloud.lua / mwfiles net.lua share_service) 的实现范式:
+--   页面   admin/fwx_advance/service        服务选项 (分组卡片 + 运行状态 + 开机自启开关 + 启动/停止/重启)
+--   接口   admin/fwx_advance/service_list   GET  读取白名单服务状态
+--          admin/fwx_advance/service_ctl    POST 启停 / 自启 (强制 POST + CSRF token 校验)
+--
+-- 说明:
+--   * 状态探测: pidof <name> (参考 srv_state 口径), 对 procd 服务再用 `/etc/init.d/<name> running` 兜底
+--   * 自启探测: /etc/rc.d/S* 链接 (与 rc.common enabled() 语义一致)
+--   * 动作执行: /etc/init.d/<name> start|stop|restart|enable|disable, 30s 超时
+--   * 关键服务 (firewall/network/fwx/uhttpd/rpcd) 禁止停止, 避免断网失联
 
 module("luci.controller.fwx_service", package.seeall)
 
@@ -20,11 +25,11 @@ local STATE_CACHE = "/tmp/.fwx_service_state"
 local STATE_TTL = 3
 
 -- 服务白名单: name 必须与 /etc/init.d/<name> 一致
--- group: modem/network/system ; critical: 仅允许重启, 禁止停止 (避免断网/失联)
+-- group: modem/network/system ; critical: 仅允许重启, 禁止停止
 local SERVICES = {
-	{ name = "zx7981pm-fan",     group = "system",  desc = "CPU 智能温控风扇守护" },
-	{ name = "zx7981pm-modem",   group = "modem",   desc = "5G 模组管理守护" },
-	{ name = "zx7981pm-simauto", group = "modem",   desc = "SIM 卡自动切换守护" },
+	{ name = "zx7981pm-fan",     group = "system",  desc = "CPU 智能温控风扇守护",        running = "procd" },
+	{ name = "zx7981pm-modem",   group = "modem",   desc = "5G 模组管理守护",            running = "procd" },
+	{ name = "zx7981pm-simauto", group = "modem",   desc = "SIM 卡自动切换守护",         running = "procd" },
 	{ name = "qmodem_init",      group = "modem",   desc = "QModem 模组初始化" },
 	{ name = "qmodem_network",   group = "modem",   desc = "QModem 拨号与网络守护" },
 	{ name = "qmodem_ttl",       group = "modem",   desc = "QModem TTL 修改" },
@@ -33,28 +38,28 @@ local SERVICES = {
 	{ name = "sms_forwarder",    group = "modem",   desc = "短信转发服务" },
 	{ name = "fastnat",          group = "network", desc = "软件快速转发 (NAT 加速)" },
 	{ name = "packet_steering",  group = "network", desc = "网络数据包转向优化" },
-	{ name = "miniupnpd",        group = "network", desc = "UPnP 端口映射服务" },
-	{ name = "ddns",             group = "network", desc = "动态域名 (DDNS) 服务" },
-	{ name = "dnsmasq",          group = "network", desc = "DNS / DHCP 服务" },
-	{ name = "odhcpd",           group = "network", desc = "IPv6 / DHCPv6 服务" },
-	{ name = "wpad",             group = "network", desc = "WiFi 无线接入服务" },
-	{ name = "firewall",         group = "network", desc = "防火墙服务", critical = true },
-	{ name = "network",          group = "network", desc = "网络接口服务", critical = true },
-	{ name = "fwx",              group = "system",  desc = "FanchmWrt 核心服务", critical = true },
-	{ name = "uhttpd",           group = "system",  desc = "Web 管理界面 (HTTP)", critical = true },
-	{ name = "rpcd",             group = "system",  desc = "RPC 接口守护进程", critical = true },
-	{ name = "dropbear",         group = "system",  desc = "SSH 远程登录服务" },
-	{ name = "cron",             group = "system",  desc = "定时任务服务" },
-	{ name = "sysntpd",          group = "system",  desc = "NTP 时间同步服务" },
+	{ name = "miniupnpd",        group = "network", desc = "UPnP 端口映射服务",         running = "procd" },
+	{ name = "ddns",             group = "network", desc = "动态域名 (DDNS) 服务",      running = "procd" },
+	{ name = "dnsmasq",          group = "network", desc = "DNS / DHCP 服务",           running = "procd" },
+	{ name = "odhcpd",           group = "network", desc = "IPv6 / DHCPv6 服务",        running = "procd" },
+	{ name = "wpad",             group = "network", desc = "WiFi 无线接入服务",         running = "procd" },
+	{ name = "firewall",         group = "network", desc = "防火墙服务",                critical = true, running = "procd" },
+	{ name = "network",          group = "network", desc = "网络接口服务",              critical = true, running = "procd" },
+	{ name = "fwx",              group = "system",  desc = "FanchmWrt 核心服务",        critical = true, running = "procd" },
+	{ name = "uhttpd",           group = "system",  desc = "Web 管理界面 (HTTP)",       critical = true, running = "procd" },
+	{ name = "rpcd",             group = "system",  desc = "RPC 接口守护进程",          critical = true, running = "procd" },
+	{ name = "dropbear",         group = "system",  desc = "SSH 远程登录服务",          running = "procd" },
+	{ name = "cron",             group = "system",  desc = "定时任务服务",              running = "procd" },
+	{ name = "sysntpd",          group = "system",  desc = "NTP 时间同步服务",          running = "procd" },
 	{ name = "gpio_switch",      group = "system",  desc = "GPIO 按键 / 指示灯控制" },
-	{ name = "log",              group = "system",  desc = "系统日志服务" },
-	{ name = "ucitrack",         group = "system",  desc = "配置变更追踪服务" },
+	{ name = "log",              group = "system",  desc = "系统日志服务",              running = "procd" },
+	{ name = "ucitrack",         group = "system",  desc = "配置变更追踪服务",          running = "procd" },
 }
 
 local GROUP_ORDER = { modem = 1, network = 2, system = 3 }
 
 function index()
-	entry({"admin", "fwx_advance", "service"}, template("fwx_service/service"), "服务项", 80).dependent = true
+	entry({"admin", "fwx_advance", "service"}, template("fwx_service/service"), "服务选项", 80).dependent = true
 	entry({"admin", "fwx_advance", "service_list"}, call("api_service_list"), nil).leaf = true
 	entry({"admin", "fwx_advance", "service_ctl"}, post("api_service_ctl"), nil).leaf = true
 end
@@ -66,11 +71,25 @@ local function reply(tbl)
 end
 
 local function reply_ok(data)
-	reply({ code = 2000, data = data })
+	reply({ code = 2000, ok = true, data = data })
 end
 
-local function reply_error(msg)
-	reply({ code = 1, message = msg })
+local function reply_error(msg, code)
+	reply({ code = code or 1, ok = false, message = msg })
+end
+
+-- 强制 POST + CSRF token (参考 mwcloud.lua post_only)
+local function post_only()
+	if http.getenv("REQUEST_METHOD") ~= "POST" then
+		http.status(405, "Method Not Allowed")
+		reply_error("method", 405)
+		return false
+	end
+	if not require("luci.dispatcher").test_post_security() then
+		reply_error("登录已过期，请刷新页面后重试", 403)
+		return false
+	end
+	return true
 end
 
 local function find_service(name)
@@ -89,17 +108,15 @@ local function init_path(name)
 	return INIT_DIR .. "/" .. name
 end
 
--- 与 /etc/rc.common enabled() 语义一致: /etc/rc.d/S<START>name 链接存在即为开机自启
+-- 与 rc.common enabled() 语义一致: /etc/rc.d/S<START>name 链接存在即为开机自启
 local function is_enabled(name)
-	local S = "/etc/rc.d/S" .. name
-	if fs.access(S) then
+	if fs.access("/etc/rc.d/S" .. name) then
 		return true
 	end
-	-- START 带序号前缀 (S95ddns), 按后缀匹配兜底
 	local found = false
 	local dir = fs.dir("/etc/rc.d")
 	if not dir then return false end
-	local ok, err = pcall(function()
+	pcall(function()
 		for f in dir do
 			if f:sub(1, 1) == "S" and f:sub(-#name) == name then
 				found = true
@@ -107,7 +124,6 @@ local function is_enabled(name)
 			end
 		end
 	end)
-	if not ok then return false end
 	return found
 end
 
@@ -129,16 +145,29 @@ local function write_state_cache(tbl)
 	fs.writefile(STATE_CACHE, json.stringify(tbl))
 end
 
--- 通过 /etc/init.d/<name> running 检测运行状态 (procd 服务有效)
-local function probe_running(name, use_cache)
+local function pid_running(name)
+	local p = io.popen("pidof " .. name .. " 2>/dev/null")
+	local out = p and p:read("*a") or ""
+	if p then p:close() end
+	out = out:gsub("%s+", "")
+	return out ~= ""
+end
+
+-- 运行状态探测: procd 服务用 /etc/init.d/<name> running, 其它用 pidof
+local function probe_running(svc, use_cache)
 	local cache = use_cache and read_state_cache() or {}
-	if use_cache and cache[name] then
-		return cache[name].running == 1
+	if use_cache and cache[svc.name] then
+		return cache[svc.name].running == 1
 	end
-	local ok = sys.call(init_path(name) .. " running >/dev/null 2>&1")
-	local running = (ok == 0)
+	local running = false
+	if svc.running == "procd" then
+		running = (sys.call(init_path(svc.name) .. " running >/dev/null 2>&1") == 0)
+	end
+	if not running then
+		running = pid_running(svc.name)
+	end
 	if use_cache then
-		cache[name] = { ts = os.time(), running = running and 1 or 0 }
+		cache[svc.name] = { ts = os.time(), running = running and 1 or 0 }
 		write_state_cache(cache)
 	end
 	return running
@@ -149,16 +178,16 @@ local function service_item(s, use_cache)
 	local enabled = present and is_enabled(s.name) or false
 	local running = false
 	if present then
-		running = probe_running(s.name, use_cache)
+		running = probe_running(s, use_cache)
 	end
 	return {
-		name    = s.name,
-		desc    = s.desc,
-		group   = s.group,
+		name     = s.name,
+		desc     = s.desc,
+		group    = s.group,
 		critical = s.critical and true or false,
-		present = present and 1 or 0,
-		enabled = enabled and 1 or 0,
-		running = running and 1 or 0,
+		present  = present and 1 or 0,
+		enabled  = enabled and 1 or 0,
+		running  = running and 1 or 0,
 	}
 end
 
@@ -184,7 +213,14 @@ local VALID_ACTIONS = {
 	disable = true,
 }
 
+local ACTION_ZH = {
+	start = "启动", stop = "停止", restart = "重启",
+	reload = "重载", enable = "开启自启", disable = "关闭自启",
+}
+
 function api_service_ctl()
+	if not post_only() then return end
+
 	local name = http.formvalue("name") or ""
 	local action = http.formvalue("action") or ""
 	local svc = find_service(name)
@@ -213,17 +249,32 @@ function api_service_ctl()
 		end
 	end
 
-	local code = sys.call(string.format("%s %s >/dev/null 2>&1", path, action))
-	if code ~= 0 then
-		reply_error(string.format("执行 %s 失败 (exit %s)", action, tostring(code)))
-		return
-	end
+	-- 参考 mwfiles share_service: /etc/init.d/<svc> <action>, 30s 超时
+	local code = sys.call(string.format("timeout 30 %s %s >/dev/null 2>&1", path, action))
 
-	-- 清理该服务运行状态缓存, 立即重新探测
+	-- 清该服务状态缓存, 立即重新探测
 	local cache = read_state_cache()
 	cache[name] = nil
 	write_state_cache(cache)
 
 	local item = service_item(svc, false)
+
+	if code ~= 0 then
+		if (action == "start" or action == "restart") and item.running ~= 1 then
+			reply_error("服务没能启动，请到「系统 → 启动项」或日志里查看原因", 2)
+			return
+		end
+		if action == "enable" or action == "disable" then
+			reply_error(string.format("%s失败 (exit %s)", ACTION_ZH[action] or action, tostring(code)))
+			return
+		end
+		if action == "stop" or action == "reload" then
+			reply_error(string.format("%s失败 (exit %s)", ACTION_ZH[action] or action, tostring(code)))
+			return
+		end
+		reply_error(string.format("执行 %s 失败 (exit %s)", action, tostring(code)))
+		return
+	end
+
 	reply_ok({ service = item, action = action })
 end

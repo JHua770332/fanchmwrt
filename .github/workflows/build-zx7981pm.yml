@@ -102,9 +102,20 @@ jobs:
           f="$(find feeds -path '*luci-app-fwx-dashboard/luasrc/view/fwx_dashboard/dashboard.htm' | head -1)"
           echo "dashboard.htm = $f"
           test -n "$f"
-          n="$(grep -c "renderJhwrtTemp\|jhwrt-temp-tip" "$f" || true)"
+          n="$(grep -c "jhwrtTempTipHtml\|gp-h\|renderJhwrtTemp" "$f" || true)"
           echo "dashboard 温度补丁命中行数: $n"
-          [ "${n:-0}" -ge 2 ] || { echo "dashboard 温度补丁未生效"; exit 1; }
+          [ "${n:-0}" -ge 3 ] || { echo "dashboard 温度补丁未生效"; exit 1; }
+          # 拓扑前端资源 / 服务页 随主题包一起进包
+          for r in \
+            package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/resources/mwrt-topo.js \
+            package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/resources/mwrt-topo-art.js \
+            package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/router3d/max.png; do
+            test -s "$r" || { echo "缺少主题资源: $r"; exit 1; }
+          done
+          grep -q "MwrtTopo" target/linux/mediatek/filogic/base-files/usr/lib/lua/luci/view/fwx_topo/topo.htm
+          grep -q "TOPO.enc" target/linux/mediatek/filogic/base-files/usr/lib/lua/luci/controller/fwx_topo.lua
+          grep -q "test_post_security" target/linux/mediatek/filogic/base-files/usr/lib/lua/luci/controller/fwx_service.lua
+          echo "拓扑/服务项/温度 资源检查通过"
 
       - name: Build firmware
         id: build
@@ -197,9 +208,9 @@ jobs:
             **固件版本**: `JHWRT261221-1.0.1` (2026-12-21)
 
             ### 本次更新
-            - **网络拓扑**: 网络设置中新增「网络拓扑」页面, 可视化展示上游出口 (5G / WAN / WiFi 中继)、LAN 端口、2.4G / 5G WiFi、在线终端与实时速率
-            - **服务项**: 高级设置中新增「服务项」页面, 可查看后台服务运行状态并一键启动 / 停止 / 重启, 支持开机自启开关
-            - **仪表盘温度**: 默认显示最高温度 (CPU / WiFi / 5G 模组中的最大值), 鼠标悬停时展开显示 CPU 温度、WiFi 温度、5G 模组温度明细
+            - **网络拓扑** (参考 Mwrt-c2000max): 网络设置 → 网络拓扑 为参考固件同款全屏拓扑覆盖层 — 本机 / 5G 基站 / 5G 模组 / 上游出口 / 下挂有线·无线终端节点与详情面板, 3 秒轮询, 深浅色自适应
+            - **服务选项** (参考 Mwrt-c2000max): 高级设置 → 服务选项 采用卡片 + 状态胶囊 + 开关 + 渐变按钮样式, 27 个后台服务分组展示, 支持启动 / 停止 / 重启与开机自启开关 (关键服务禁止停止, POST 带 CSRF token)
+            - **仪表盘温度** (参考 Mwrt-c2000max): 不悬停显示 CPU / WiFi / 5G 模组三项中的最高温度; 悬停弹出 `.gp` 浮层逐行显示 WiFi (多频段合并) / CPU / 5G 模组温度、分档色条与风扇状态
             - **左下角版本号**: 侧边栏左下角显示固件版本 `JHWRT261221-1.0.1`
 
             ### 硬件规格

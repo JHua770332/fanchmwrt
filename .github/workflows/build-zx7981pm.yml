@@ -69,11 +69,12 @@ jobs:
                 [ -d "$pkg" ] || continue
                 name="$(basename "$pkg")"
                 hit=""
-                for cand in "feeds/$feed/$name" "feeds/$feed/$feed/$name"; do
-                  if [ -d "$cand" ]; then hit="$cand"; break; fi
+                for cand in "feeds/$feed/$name" "feeds/$feed/$feed/$name" "feeds/$feed/application/$name" "feeds/$feed/modules/$name"; do
+                  # 排除 feed 根目录本身 (如 feeds/qmodem 与包同名时会误命中)
+                  if [ -d "$cand" ] && [ "$cand" != "feeds/$feed" ]; then hit="$cand"; break; fi
                 done
                 if [ -z "$hit" ]; then
-                  hit="$(find "feeds/$feed" -maxdepth 3 -type d -name "$name" 2>/dev/null | head -1)"
+                  hit="$(find "feeds/$feed" -mindepth 1 -maxdepth 4 -type d -name "$name" 2>/dev/null | head -1)"
                 fi
                 if [ -n "$hit" ]; then
                   cp -fr "$pkg"/. "$hit"/
@@ -127,9 +128,13 @@ jobs:
           grep -q "fwx_services" package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/resources/menu-fanchmwrt.js
           echo "拓扑/服务选项/温度/主题资源检查通过"
           # ===== FM150-AE (Fibocom, VID 2cb7) 适配补丁是否随构建生效 =====
-          QM="$(find feeds -maxdepth 3 -type d -name qmodem | head -1)"
+          QM="$(find feeds -mindepth 2 -maxdepth 4 -type d -path '*/application/qmodem' | head -1)"
+          [ -z "$QM" ] && QM="$(find feeds -mindepth 2 -maxdepth 4 -type d -name qmodem | head -1)"
           echo "qmodem dir = $QM"
           test -n "$QM"
+          test -f "$QM/Makefile"
+          # 确认补丁落在真正的 QModem 包目录 (feeds/qmodem/application/qmodem), 不是 feed 根目录
+          test -f "$QM/files/usr/share/qmodem/modem_scan.sh"
           grep -q "2cb7" "$QM/files/usr/share/qmodem/modem_scan.sh"
           grep -q "fm150" "$QM/files/usr/share/qmodem/modem_scan.sh"
           grep -q "2cb7:010a" "$QM/files/usr/share/qmodem/modem_port_rule.json"

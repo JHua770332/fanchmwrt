@@ -718,8 +718,10 @@ sim_info()
     m_debug "Fibocom sim info"
     
     #SIM Slot（SIM卡卡槽）
+    # FM150-AE 返回 "+GTDUALSIM: 0,\"SUB1\",\"No Service\"" -> 取 SUB 后的数字
     at_command="AT+GTDUALSIM?"
-	sim_slot=$(at ${at_port} ${at_command} | grep "+GTDUALSIM" | awk -F'"' '{print $2}' | sed 's/SUB//g')
+	sim_slot=$(at ${at_port} ${at_command} | grep "+GTDUALSIM" | sed -n 's/.*"SUB\([0-9]*\)".*/\1/p' | head -1 | tr -d '\r\n')
+	[ -z "$sim_slot" ] && sim_slot=$(at ${at_port} ${at_command} | grep "+GTDUALSIM" | sed -n 's/^+GTDUALSIM:[ ]*\([0-9]*\).*/\1/p' | head -1 | tr -d '\r\n')
 
     #IMEI（国际移动设备识别码）
     at_command="AT+CGSN?"
@@ -763,10 +765,12 @@ sim_info()
     }
 
     #ICCID（集成电路卡识别码）
+    # 原实现 grep -o "[-0-9]\{1,4\}" 会把 20 位 ICCID 截成每 4 位一组,
+    # 页面只显示前 4 位 (如 "8986")。这里取完整的一行并去掉非字母数字。
     at_command="AT+ICCID"
-    iccid=$(at ${at_port} ${at_command} | grep -o "+ICCID:[ ]*[-0-9]\+" | grep -o "[-0-9]\{1,4\}")
+    iccid=$(at ${at_port} ${at_command} | sed -n 's/^+ICCID:[ ]*//p' | head -1 | tr -cd '0-9A-Za-z')
 		[ -z "$iccid" ] && {
-        iccid=$(at ${at_port} "AT+CCID" | grep -o "+CCID:[ ]*[-0-9]\+" | awk -F' ' '{print $2}')
+        iccid=$(at ${at_port} "AT+CCID" | sed -n 's/^+CCID:[ ]*//p' | head -1 | tr -cd '0-9A-Za-z')
     }
     class="SIM Information"
     case "$sim_status" in

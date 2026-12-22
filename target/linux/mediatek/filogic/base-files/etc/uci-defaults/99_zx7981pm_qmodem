@@ -20,6 +20,20 @@ uci -q set qmodem.main.try_preset_pcie='0'
 uci -q set qmodem.main.start_delay='10'
 uci -q commit qmodem
 
+# 所有模组 AT 默认走 ubus-at-daemon (use_ubus=1):
+#   ubus-at-daemon 常驻打开 AT 串口 (/dev/ttyUSB2), QModem 若用默认的直连模式
+#   (tom_modem 不带 -u) 会与它抢串口, 导致 AT+CPIN? 无响应 ->
+#   模组页面显示 "SIM 错误，错误代码：miss" (FM150-AE 真机复现)。
+#   这里给已存在的 modem-device 段补上 use_ubus=1 (已设为 0 的保留用户选择)。
+_qm_use_ubus() {
+	local sec="$1"
+	[ "$(uci -q get "qmodem.$sec.use_ubus")" = "0" ] && return 0
+	uci -q set "qmodem.$sec.use_ubus='1'"
+}
+config_load qmodem
+config_foreach _qm_use_ubus modem-device
+uci -q commit qmodem
+
 # 旧固件生成的 /etc/config/system 里 system.5gpower.value='0',
 # S94gpio_switch 会据此把 5G 模组断电。迁移成 1 (供电)。
 if [ "$(uci -q get system.5gpower.gpio_pin)" = "5gpower" ]; then

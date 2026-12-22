@@ -19,6 +19,10 @@ modem_slot=$(basename $modem_path)
 }
 
 [ "${use_ubus:-0}" = "1" ] && use_ubus_flag="-u"
+# 与 modem_util.sh 一致: ubus-at-daemon 正在运行时统一走 -u, 避免直连抢串口
+if [ -z "$use_ubus_flag" ] && ubus list at-daemon >/dev/null 2>&1; then
+    use_ubus_flag="-u"
+fi
 
 #please update dynamic_load.json to add new vendor
 vendor_script_prefix="/usr/share/qmodem/vendor"

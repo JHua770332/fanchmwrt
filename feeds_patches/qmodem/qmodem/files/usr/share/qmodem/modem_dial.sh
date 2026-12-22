@@ -136,6 +136,8 @@ update_config()
     config_get metric $modem_config metric
     config_get at_port $modem_config at_port
     config_get manufacturer $modem_config manufacturer
+    # modem_util.sh 的 at_get_slot() 用 $vendor 分派 AT 指令, 这里补上别名
+    vendor="$manufacturer"
     config_get platform $modem_config platform
     config_get use_ubus $modem_config use_ubus
     config_get force_set_apn $modem_config force_set_apn
@@ -156,6 +158,13 @@ update_config()
     config_foreach get_associate_ethernet_by_path modem-slot
     modem_slot=$(basename $modem_path)
     config_get alias $modem_config alias
+    # use_ubus_flag 要在 update_sim_slot (内部会发 AT 查卡槽) 之前就设好,
+    # 否则 at_get_slot 里的 at 会走直连串口与 ubus-at-daemon 冲突挂死
+    if [ "$use_ubus" = "1" ]; then
+        use_ubus_flag="-u"
+    else
+        use_ubus_flag=""
+    fi
     driver=$(get_driver)
     update_sim_slot
     case $sim_slot in
@@ -186,6 +195,22 @@ update_config()
             config_get pincode $modem_config pincode
             ;;
     esac
+    # APN 兜底: 配置里没填 apn 时, 用 IMSI 前 5 位 (MCC+MNC) 推断国内运营商 APN。
+    # FM150-AE 出厂 profile 1 的 APN 为空, quectel-CM-M 不带 -s 时会用这个空
+    # profile, 拨号日志显示 "requestGetProfile[pdp:1 index:1] ///0/IPV4V6" 且
+    # 永远 Detached。用户显式配置了 apn 的以配置为准。
+    if [ -z "$apn" ]; then
+        _imsi=$(at "$at_port" "AT+CIMI?" | tr -d '\r' | grep -oE '[0-9]{14,15}' | head -1)
+        [ -z "$_imsi" ] && _imsi=$(at "$at_port" "AT+CIMI" | tr -d '\r' | grep -oE '[0-9]{14,15}' | head -1)
+        _plmn=$(printf '%s' "$_imsi" | cut -c1-5)
+        case "$_plmn" in
+            46000|46002|46004|46007|46008) apn="cmnet" ;;
+            46001|46006|46009|46010)       apn="3gnet" ;;
+            46003|46005|46011|46012)       apn="ctnet" ;;
+            46015)                         apn="cbn" ;;
+        esac
+        [ -n "$apn" ] && m_debug "apn auto by imsi($_plmn): $apn"
+    fi
     modem_net=$(find $modem_path -name net |tail -1)
     modem_netcard=$(ls $modem_net)
     interface_name=$modem_config

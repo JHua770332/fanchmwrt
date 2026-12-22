@@ -166,6 +166,17 @@ jobs:
           grep -q "GTROAMCFG" "$BF/usr/bin/zx7981pm-simcfg"
           grep -q "2cb7" "$BF/usr/lib/lua/luci/controller/zx7981pm_modem.lua"
           grep -q "GTDUALSIM" "$BF/usr/lib/lua/luci/view/zx7981pm_modem/simslot.htm"
+          # ===== SIM 识别 / AT 口争用修复 (FM150-AE 实测: use_ubus 未启用导致
+          # tom_modem 直连与 ubus-at-daemon 抢串口 -> AT+CPIN? 挂死 -> SIM miss) =====
+          test -f "$QM/files/usr/share/qmodem/modem_util.sh"
+          grep -q "qmodem_ubus_flag" "$QM/files/usr/share/qmodem/modem_util.sh"
+          grep -q 'local vendor="${vendor:-$manufacturer}"' "$QM/files/usr/share/qmodem/modem_util.sh"
+          grep -q 'GTDUALSIM:[ ]*' "$QM/files/usr/share/qmodem/modem_util.sh"
+          grep -q 'use_ubus="1"' "$QM/files/usr/share/qmodem/modem_scan.sh"
+          grep -q 'use_ubus' "$QM/files/usr/share/qmodem/modem_dial.sh"
+          grep -q 'tr -cd .0-9A-Za-z.' "$QM/files/usr/share/qmodem/vendor/fibocom.sh"
+          grep -q "apn auto by imsi" "$QM/files/usr/share/qmodem/modem_dial.sh"
+          grep -q "_qm_use_ubus" "$BF/etc/uci-defaults/99_zx7981pm_qmodem"
           echo "FM150-AE 适配补丁检查通过"
 
       - name: Build firmware

@@ -492,6 +492,8 @@ add()
         uci -q del qmodem.$section_name.net_devices
         uci -q del qmodem.$section_name.ports
         uci -q set qmodem.$section_name.state="enabled"
+        # 旧配置未设 use_ubus 时补上默认值 (AT 走 ubus-at-daemon, 避免直连串口冲突挂死)
+        [ -z "$(uci -q get qmodem.$section_name.use_ubus)" ] && uci -q set qmodem.$section_name.use_ubus="1"
     else
     
     #aqcuire lock
@@ -522,6 +524,7 @@ set qmodem.$section_name.extend_prefix="1"
 set qmodem.$section_name.pdp_type="ipv4v6"
 set qmodem.$section_name.state="enabled"
 set qmodem.$section_name.metric=$metric
+set qmodem.$section_name.use_ubus="1"
 EOF
     fi
     uci -q batch <<EOF

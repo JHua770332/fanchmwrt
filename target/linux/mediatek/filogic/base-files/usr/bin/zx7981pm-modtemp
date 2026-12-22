@@ -12,7 +12,7 @@
 # 温度来源:
 #   cpu    /sys/class/thermal/thermal_zone*/temp (毫摄氏度, 取 20~120℃ 的合理值)
 #   wifi   /sys/class/ieee80211/phy*/temperature (mt76 不提供时尝试 hwmon temp1_input)
-#   module AT+QTEMP (Quectel RM500U 返回 "+QTEMP: 40,39,42,40,0,0", 取 10~110 的合法值)
+#   module 按厂商读取: Quectel AT+QTEMP / Fibocom AT+MTSM=1,6|AT+GTLADC (见 zx7981pm-sim.sh)
 #
 # 用法: zx7981pm-modtemp [--refresh]
 
@@ -97,20 +97,9 @@ read_wifi() {
 }
 
 read_modem() {
-	local out tmp
-	out=$(sim_at 'AT+QTEMP' "$ATTMO" 2>/dev/null) || return 1
-	# Quectel +QTEMP: 40,39,42,40,0,0  (可能多行 / 带引号)
-	tmp=$(printf '%s\n' "$out" | sed -n 's/^+QTEMP:[[:space:]]*//p' | head -1 | tr -cd '0-9,\n')
-	[ -n "$tmp" ] || return 1
-	local v
-	for v in $(printf '%s' "$tmp" | tr ',' ' '); do
-		case "$v" in ''|*[!0-9]*) continue ;; esac
-		if [ "$v" -gt 10 ] && [ "$v" -lt 110 ]; then
-			printf '%s' "$v"
-			return 0
-		fi
-	done
-	return 1
+	# 按厂商取温度: Quectel AT+QTEMP / Fibocom AT+MTSM=1,6 / AT+GTLADC
+	# (ZX7981PM 适配: 原实现只认 AT+QTEMP, FM150-AE 读不到温度)
+	sim_modem_temp
 }
 
 # ---------------- 主流程 ----------------

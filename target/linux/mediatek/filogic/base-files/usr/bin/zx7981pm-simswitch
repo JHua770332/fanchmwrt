@@ -70,13 +70,12 @@ if [ "${ZX7981PM_SIMSW_NOAT:-0}" = "1" ]; then
 	exit 0
 fi
 
-# 2) 模组内部 SIM 接口固定 SIM1 (AT+QUIMSLOT=1), 再 CFUN=0/1 重新读卡
+# 2) 模组内部 SIM 接口固定 SIM1 (Quectel AT+QUIMSLOT=1 / Fibocom AT+GTDUALSIM=1), 再 CFUN=0/1 重新读卡
 sleep 1
-ALT=$(sim_at 'AT+QUIMSLOT?' 4)
-CUR_QSLOT=$(echo "$ALT" | sed -n 's/^+QUIMSLOT: *\([0-9]*\).*/\1/p' | head -1)
+CUR_QSLOT=$(sim_modem_get_simslot)
 if [ -n "$CUR_QSLOT" ] && [ "$CUR_QSLOT" != "$QSLOT" ]; then
-	R=$(sim_at "AT+QUIMSLOT=$QSLOT" 4)
-	log "AT+QUIMSLOT=$QSLOT ($CUR_QSLOT -> $QSLOT): $(echo "$R" | tr '\n' ' ' | cut -c1-60)"
+	R=$(sim_modem_set_simslot "$QSLOT")
+	log "SIM 内部接口切换 -> $QSLOT ($CUR_QSLOT -> $QSLOT): $(echo "$R" | tr '\n' ' ' | cut -c1-60)"
 fi
 
 R=$(sim_at 'AT+CFUN=0' 6)
@@ -104,7 +103,11 @@ while [ $i -lt 30 ]; do
 done
 
 if [ "$PIN_OK" = "1" ]; then
-	ICCID=$(sim_at 'AT+QCCID' 4 | sed -n 's/^+QCCID: *//p' | head -1 | tr -cd '0-9A-Za-z')
+	if sim_modem_is_fibocom; then
+		ICCID=$(sim_at 'AT+ICCID' 4 | sed -n 's/^+ICCID: *//p' | head -1 | tr -cd '0-9A-Za-z')
+	else
+		ICCID=$(sim_at 'AT+QCCID' 4 | sed -n 's/^+QCCID: *//p' | head -1 | tr -cd '0-9A-Za-z')
+	fi
 	# 更新状态缓存 (如果缓存指纹与新卡槽一致, 下一轮直接回新数据)
 	log "切卡完成: $(sim_slot_name "$TARGET") SIM READY, ICCID=${ICCID:-?}"
 else

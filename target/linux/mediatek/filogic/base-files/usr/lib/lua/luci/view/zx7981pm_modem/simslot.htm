@@ -383,7 +383,10 @@
     $('#sim-run').text(busy ? '切换中' : (run ? '在线' : '离线')).toggleClass('sim-ok', run && !busy).toggleClass('sim-err', !run && !busy);
     $('#sim-op').text(s.operator || '--');
     var slotTxt = (s.slot || slotName(s.slotval)) + '（simsel=' + (s.slotval === '' || s.slotval === undefined ? '--' : s.slotval) + '，5gsim=' + (s.gpio === '' ? '?' : s.gpio);
-    if (s.qslot) slotTxt += '，QUIMSLOT=' + s.qslot;
+    if (s.qslot) {
+      var isFib = /fibocom|fm150|fm160|fm350|fm650/i.test((m.name || '') + ' ' + (m.manufacturer || ''));
+      slotTxt += (isFib ? '，GTDUALSIM=' : '，QUIMSLOT=') + s.qslot;
+    }
     slotTxt += '）';
     $('#sim-slot').text(slotTxt);
     $('#sim-iccid').text(s.iccid || '--');

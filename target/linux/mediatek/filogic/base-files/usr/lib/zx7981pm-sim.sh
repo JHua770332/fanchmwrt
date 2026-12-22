@@ -138,6 +138,95 @@ sim_cfun_on() {
 	return 1
 }
 
+# ---------------- 模组厂商 (Quectel / Fibocom) ----------------
+# 从 QModem 的 uci 配置读 manufacturer; 读不到时用 AT+CGMI 兜底。
+# 兼容: Quectel RM500U (2c7c) / Fibocom FM150-AE (2cb7) 等
+sim_modem_vendor() {
+	local v
+	v=$(uci -q get 'qmodem.@modem-device[0].manufacturer' 2>/dev/null)
+	if [ -z "$v" ]; then
+		v=$(uci -q get 'qmodem.@modem-device[0].name' 2>/dev/null)
+		case "$v" in
+			fm150*|fm160*|fm350*|fm650*|fm190*|nl6*) v=fibocom ;;
+			rm500*|rm520*|rm510*|ec2*|eg2*) v=quectel ;;
+		esac
+	fi
+	[ -n "$v" ] || v=$(sim_at_raw 'AT+CGMI' 3 2>/dev/null | tr 'A-Z' 'a-z')
+	case "$v" in
+		*fibocom*) echo fibocom ;;
+		*quectel*) echo quectel ;;
+		*) echo "${v:-quectel}" ;;
+	esac
+}
+
+sim_modem_model() {
+	uci -q get 'qmodem.@modem-device[0].name' 2>/dev/null
+}
+
+# 模组是否 Fibocom (FM150 系列)
+sim_modem_is_fibocom() {
+	[ "$(sim_modem_vendor)" = "fibocom" ]
+}
+
+# 模组温度 (℃ 整数; 读不到输出空)
+#   Quectel: AT+QTEMP -> "+QTEMP: 40,39,42,40,0,0"
+#   Fibocom: AT+MTSM=1,6 / AT+GTLADC / AT+MTSM=1
+sim_modem_temp() {
+	local out tmp v
+	case "$(sim_modem_vendor)" in
+		fibocom)
+			out=$(sim_at 'AT+MTSM=1,6' 4 2>/dev/null)
+			tmp=$(printf '%s\n' "$out" | sed -n 's/^+MTSM:[[:space:]]*//p' | head -1 | tr -cd '0-9')
+			if [ -z "$tmp" ]; then
+				out=$(sim_at 'AT+GTLADC' 4 2>/dev/null)
+				tmp=$(printf '%s\n' "$out" | grep -i 'cpu' | awk '{print $2}' | tr -cd '0-9' | cut -c1-2)
+			fi
+			if [ -z "$tmp" ]; then
+				out=$(sim_at 'AT+MTSM=1' 4 2>/dev/null)
+				tmp=$(printf '%s\n' "$out" | sed -n 's/^+MTSM:[[:space:]]*//p' | head -1 | tr -cd '0-9' | cut -c1-2)
+			fi
+			;;
+		*)
+			out=$(sim_at 'AT+QTEMP' 3 2>/dev/null)
+			tmp=$(printf '%s\n' "$out" | sed -n 's/^+QTEMP:[[:space:]]*//p' | head -1 | tr -cd '0-9,')
+			[ -n "$tmp" ] || return 1
+			for v in $(printf '%s' "$tmp" | tr ',' ' '); do
+				case "$v" in ''|*[!0-9]*) continue ;; esac
+				if [ "$v" -gt 10 ] && [ "$v" -lt 110 ]; then printf '%s' "$v"; return 0; fi
+			done
+			return 1
+			;;
+	esac
+	case "$tmp" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$tmp" -gt 5 ] && [ "$tmp" -lt 120 ] && { printf '%s' "$tmp"; return 0; }
+	return 1
+}
+
+# 模组内部 SIM 接口读/写
+#   Quectel: AT+QUIMSLOT? / AT+QUIMSLOT=<n>   (返回 +QUIMSLOT: <n>)
+#   Fibocom: AT+GTDUALSIM? / AT+GTDUALSIM=<n> (返回 +GTDUALSIM: <n>,"SUBx","N")
+sim_modem_get_simslot() {
+	local out
+	case "$(sim_modem_vendor)" in
+		fibocom)
+			out=$(sim_at 'AT+GTDUALSIM?' 4 2>/dev/null)
+			printf '%s\n' "$out" | sed -n 's/^+GTDUALSIM:[[:space:]]*\([0-9]*\).*/\1/p' | head -1
+			;;
+		*)
+			out=$(sim_at 'AT+QUIMSLOT?' 4 2>/dev/null)
+			printf '%s\n' "$out" | sed -n 's/^+QUIMSLOT:[[:space:]]*\([0-9]*\).*/\1/p' | head -1
+			;;
+	esac
+}
+
+sim_modem_set_simslot() {
+	local n=$1
+	case "$(sim_modem_vendor)" in
+		fibocom) sim_at "AT+GTDUALSIM=$n" 4 2>/dev/null ;;
+		*) sim_at "AT+QUIMSLOT=$n" 4 2>/dev/null ;;
+	esac
+}
+
 # 蜂窝拨号接口名 (QModem 生成, 带 modem_config 且 proto=dhcp 的接口)
 sim_cell_iface() {
 	local i found=""

@@ -98,9 +98,13 @@ local function read_modem_info()
 		usb = "",
 	}
 	local ls = util.exec("lsusb 2>/dev/null") or ""
+	-- 已适配模组 VID: Quectel 2c7c / Fibocom 2cb7 / 联发科 0e8d (FM350)
+	-- (ZX7981PM 适配: 原代码只匹配 2c7c, FM150-AE 2cb7 永远显示不在位)
 	local line = ls:match("([^\r\n]*2c7c:[0-9a-fA-F]+[^\r\n]*)")
 	if not line then
-		-- 其它常见 5G 模组 VID
+		line = ls:match("([^\r\n]*2cb7:[0-9a-fA-F]+[^\r\n]*)")
+	end
+	if not line then
 		line = ls:match("([^\r\n]*0e8d:[0-9a-fA-F]+[^\r\n]*)")
 	end
 	if line then

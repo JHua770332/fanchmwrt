@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# zx7981pm-simcfg —— 「蜂窝设置 -> 卡槽/UI -> SIM 卡设置」的落地脚本 (Quectel RM500U-CN)
-# (移植自参考固件 usr/bin/mwrt-simcfg, 适配 RM500U 的 AT+QNWPREFCFG 指令)
+# zx7981pm-simcfg —— 「蜂窝设置 -> 卡槽/UI -> SIM 卡设置」的落地脚本
+# (移植自参考固件 usr/bin/mwrt-simcfg; 按模组厂商分派 AT 指令)
+#   广和通 Fibocom FM150-AE (platform=qualcomm) 与 移远 Quectel RM500U-CN 均支持。
 #
 # 每张卡一组设置, 只对"当前卡槽"生效, 换卡(simsel 变了)后自动按新卡槽的设置重新下发。
 #
@@ -11,17 +12,24 @@
 #       roam_pref=1 -> 仅非漫游网络 (关闭漫游, 模组默认值)
 #       roam_pref=0 -> 不限制漫游 (开启漫游)
 #     读回: AT+QNWPREFCFG="roam_pref" -> +QNWPREFCFG: "roam_pref",<n>
+#     FM150-AE: 无 roam_pref 等价指令 (AT+GTACT 只控制 RAT/频段偏好, 不控制漫游;
+#       AT+GTROAMCFG 参数语法未公开), 该项跳过并记日志, 不改动模组任何配置。
 #
 #  二、n79 开关 (simcfg_n79_N: 空=不改动  0=屏蔽 n79  1=允许 n79)
 #     RM500U 支持 AT+QNWPREFCFG="nr5g_band",<band:band:...> 与 "all_band_reset"。
+#     FM150-AE 用 AT+GTACT=<rat>,<p1>,<p2>,<umts码...>,<lte码...>,<nr码...>:
+#       频段码: UMTS 1~99 原值; LTE = 100+band (B41=141);
+#               NR band<10 -> 500+band (n1=501), band>=10 -> 5000+band (n78=5078)
+#       下发时保留当前 RAT/首选网络参数/UMTS/LTE 频段码, 只替换 NR 码;
+#       恢复默认用 AT+GTACT=20,6,3 (FM150 自动全频段)。
 #     原始 NR 频段表从模组读回并记到状态文件 (orig=), 屏蔽 n79 时下发去掉 79 的列表;
-#     允许 n79 (或关闭设置时曾锁过) 用 AT+QNWPREFCFG="all_band_reset" 恢复默认全频段。
+#     允许 n79 (或关闭设置时曾锁过) 恢复默认全频段。
 #
 #  三、定时锁频 (simcfg_ft_N=1 开启; simcfg_ftband_N=NR 频段如 "41 78"; simcfg_ftstart_N/ftend_N=HH:MM)
-#     时段内把 NR 频段锁到指定列表 (AT+QNWPREFCFG="nr5g_band",<b1:b2:...>), 时段外回到
-#     n79 开关的基础状态。默认 07:00-23:30; 开始晚于结束表示跨零点; 开始==结束视为全天。
+#     时段内把 NR 频段锁到指定列表, 时段外回到 n79 开关的基础状态。
+#     默认 07:00-23:30; 开始晚于结束表示跨零点; 开始==结束视为全天。
 #     系统未校时(年份 < 2025)时只保持基础状态, 不动定时锁频。
-#     n79/定时锁频共用同一个 nr5g_band 列表: 锁频时段内以定时锁频填的频段为准。
+#     n79/定时锁频共用同一个 NR 频段列表: 锁频时段内以定时锁频填的频段为准。
 #
 # 用法: zx7981pm-simcfg tick    每分钟 cron 调用
 #       zx7981pm-simcfg apply   配置提交后立即应用
@@ -104,7 +112,17 @@ alive() { at 'AT' 3 | grep -q OK; }
 # ---------------- 漫游 ----------------
 # $1 = want (0=关 -> roam_pref=1, 1=开 -> roam_pref=0)
 do_roam() {
-	local want=$1 target cur_v
+	local want=$1 target cur_v res
+	if sim_modem_is_fibocom; then
+		# Fibocom FM150-AE 没有 QNWPREFCFG="roam_pref" 等价指令:
+		#   AT+GTACT 是 RAT/频段偏好 (改它会影响频段列表并可能断 3G), 不是漫游开关;
+		#   AT+GTROAMCFG 在 FM150 手册中存在但参数语法未公开, 不能盲写。
+		# 这里不改动模组任何配置, 只记录一次并视为已处理(避免每 600s 重试刷日志)。
+		[ "$S_ROAM" = "$want" ] && return 0
+		log "Fibocom FM150 无公开的漫游开关 AT 指令(不写 GTACT, 以免覆盖频段偏好); 跳过 simcfg_roam=$want"
+		S_ROAM=$want
+		return 0
+	fi
 	[ "$want" = "0" ] && target=1 || target=0
 	cur_v=$(sim_at 'AT+QNWPREFCFG="roam_pref"' 4 | sed -n 's/^+QNWPREFCFG: *"roam_pref",\([0-9]*\).*/\1/p' | head -1)
 	[ -n "$cur_v" ] || { log "读 roam_pref 失败, 稍后重试"; return 1; }
@@ -145,7 +163,35 @@ norm_bands() {
 	done
 	echo "$out"
 }
+# Fibocom GTACT 频段码 (FM350/FM150 手册):
+#   UMTS: 1~99 原值; LTE: 100+band (B41=141);
+#   NR:   band<10 -> 500+band (n1=501, n28=5028), band>=10 -> 5000+band (n78=5078, n41=5041)
+# 解码为 NR band 号: 500~599 -> code-500; >=5000 -> code-5000
+fib_nr_band() {
+	local b=$1
+	if [ "$b" -ge 5000 ]; then echo $((b - 5000))
+	elif [ "$b" -ge 500 ] && [ "$b" -lt 600 ]; then echo $((b - 500))
+	fi
+}
+# 编码 NR band 号为 GTACT 频段码
+fib_nr_code() {
+	local b=$1
+	if [ "$b" -lt 10 ]; then echo $((500 + b)); else echo $((5000 + b)); fi
+}
+# 读当前锁定频段 (返回与 Quectel 一致的 "1:28:41:77:78:79" 形式, 仅 NR 列表用于 n79/定时锁频)
 read_nr_bands() {
+	local raw out="" b n
+	if sim_modem_is_fibocom; then
+		raw=$(sim_at 'AT+GTACT?' 4 | sed -n 's/^+GTACT:[[:space:]]*//p' | head -1 | tr -d '\r')
+		# GTACT 参数: <rat>,<p1>,<p2>,<band list...>  (如 20,6,3,1,2,5,8,101,...,501,5028,5041,5077,5078,5079)
+		for b in $(echo "$raw" | cut -d',' -f4- | tr ',' ' '); do
+			case "$b" in ''|*[!0-9]*) continue ;; esac
+			n=$(fib_nr_band "$b")
+			[ -n "$n" ] && out="${out:+$out:}$n"
+		done
+		echo "$out"
+		return
+	fi
 	sim_at 'AT+QNWPREFCFG="nr5g_band"' 4 | sed -n 's/^+QNWPREFCFG: *"nr5g_band",\([0-9:]*\).*/\1/p' | head -1
 }
 # 从频段列表去掉 n79
@@ -157,8 +203,54 @@ strip79() {
 	done
 	echo "$out"
 }
-set_nr_bands() {   # $1=冒号列表  或  reset (all_band_reset)
-	local res
+# 下发 NR 频段列表 (冒号分隔) 或 reset
+set_nr_bands() {
+	local res bands
+	if sim_modem_is_fibocom; then
+		# FM150-AE (qualcomm) 用完整字段形式: AT+GTACT=<rat>,<p1>,<p2>,<umts...>,<lte...>,<nr...>
+		# 保留当前 RAT/首选网络参数/UMTS/LTE 频段码, 只替换 NR 频段码 (与 QModem 3.4.0 对 FM150 的写法一致)
+		if [ "$1" = "reset" ]; then
+			# FM150 默认自动全频段 (RAT=20, p1=6, p2=3): 20,6,3 单发即恢复默认全频段列表
+			res=$(sim_at 'AT+GTACT=20,6,3' 6)
+			echo "$res" | grep -q OK
+			return
+		fi
+		local cur rat p1 p2 umts="" lte="" codes="" b n
+		cur=$(sim_at 'AT+GTACT?' 4 | sed -n 's/^+GTACT:[[:space:]]*//p' | head -1 | tr -d '\r')
+		rat=$(echo "$cur" | cut -d',' -f1 | tr -d ' ')
+		p1=$(echo "$cur" | cut -d',' -f2 | tr -d ' ')
+		p2=$(echo "$cur" | cut -d',' -f3 | tr -d ' ')
+		for b in $(echo "$cur" | cut -d',' -f4- | tr ',' ' '); do
+			case "$b" in ''|*[!0-9]*) continue ;; esac
+			if [ "$b" -lt 100 ]; then
+				umts="${umts:+$umts,}$b"
+			elif [ "$b" -lt 500 ]; then
+				lte="${lte:+$lte,}$b"
+			fi
+		done
+		# 当前无显式频段 (如 +GTACT: 20,6,3) 时, UMTS/LTE 用 FM150-AE 实际支持码补全
+		if [ -z "$umts" ] && [ -z "$lte" ]; then
+			umts="1,2,5,8"
+			lte="101,102,103,105,107,108,134,139,140,141"
+		fi
+		for n in $(echo "$1" | tr ':' ' '); do
+			case "$n" in ''|*[!0-9]*) continue ;; esac
+			[ "$n" -ge 1 ] && [ "$n" -le 299 ] || continue
+			codes="${codes:+$codes,}$(fib_nr_code "$n")"
+		done
+		[ -n "$codes" ] || { echo ""; return 1; }
+		# RAT 由实际下发的频段类别决定 (UMTS/LTE/NR 全有=20, LTE+NR=17, 仅 NR=14)
+		if [ -n "$umts" ] && [ -n "$lte" ]; then rat=20
+		elif [ -n "$lte" ]; then rat=17
+		else rat=14
+		fi
+		# p1/p2 保留当前首选网络参数; 缺失时用 FM150 默认 6 (NR-RAN) / 3 (LTE)
+		[ -n "$p1" ] || p1=6
+		[ -n "$p2" ] || p2=3
+		res=$(sim_at "AT+GTACT=$rat,$p1,$p2,$umts,$lte,$codes" 6)
+		echo "$res" | grep -q OK
+		return
+	fi
 	if [ "$1" = "reset" ]; then
 		res=$(sim_at 'AT+QNWPREFCFG="all_band_reset"' 6)
 	else

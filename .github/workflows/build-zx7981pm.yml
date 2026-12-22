@@ -126,6 +126,30 @@ jobs:
           test -s package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/fanchmwrt/icons/fwx_services.svg
           grep -q "fwx_services" package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/resources/menu-fanchmwrt.js
           echo "拓扑/服务选项/温度/主题资源检查通过"
+          # ===== FM150-AE (Fibocom, VID 2cb7) 适配补丁是否随构建生效 =====
+          QM="$(find feeds -maxdepth 3 -type d -name qmodem | head -1)"
+          echo "qmodem dir = $QM"
+          test -n "$QM"
+          grep -q "2cb7" "$QM/files/usr/share/qmodem/modem_scan.sh"
+          grep -q "fm150" "$QM/files/usr/share/qmodem/modem_scan.sh"
+          grep -q "2cb7:010a" "$QM/files/usr/share/qmodem/modem_port_rule.json"
+          grep -q "fm150-ae" "$QM/files/usr/share/qmodem/modem_port_rule.json"
+          grep -q "fm150-ae" "$QM/files/usr/share/qmodem/modem_support.json"
+          grep -q "AT+GTRNDIS=1" "$QM/files/usr/share/qmodem/modem_dial.sh"
+          test -f "$QM/files/usr/share/qmodem/vendor/fibocom.sh"
+          grep -q "fibocom_gtact_lock_params" "$QM/files/usr/share/qmodem/vendor/fibocom.sh"
+          grep -q "fm150" "$QM/files/usr/share/qmodem/vendor/fibocom.sh"
+          BF=target/linux/mediatek/filogic/base-files
+          grep -q "sim_modem_is_fibocom" "$BF/usr/lib/zx7981pm-sim.sh"
+          grep -q "AT+GTDUALSIM" "$BF/usr/lib/zx7981pm-sim.sh"
+          grep -q "AT+GTCCINFO" "$BF/usr/bin/zx7981pm-simstat"
+          grep -q "AT+ICCID" "$BF/usr/bin/zx7981pm-simswitch"
+          grep -q "AT+MTSM" "$BF/usr/lib/zx7981pm-sim.sh"
+          grep -q "AT+GTACT" "$BF/usr/bin/zx7981pm-simcfg"
+          grep -q "GTROAMCFG" "$BF/usr/bin/zx7981pm-simcfg"
+          grep -q "2cb7" "$BF/usr/lib/lua/luci/controller/zx7981pm_modem.lua"
+          grep -q "GTDUALSIM" "$BF/usr/lib/lua/luci/view/zx7981pm_modem/simslot.htm"
+          echo "FM150-AE 适配补丁检查通过"
 
       - name: Build firmware
         id: build

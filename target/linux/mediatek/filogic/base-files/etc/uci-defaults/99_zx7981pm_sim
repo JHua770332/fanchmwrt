@@ -18,8 +18,9 @@
 #          option simcfg_ftband_0/1    定时锁频 NR 频段 (如 '41 78')
 #          option simcfg_ftstart_0/1   开始 HH:MM (默认 07:00)
 #          option simcfg_ftend_0/1     结束 HH:MM (默认 23:30)
-#          option sim_gpio_s0/s1       5gsim GPIO 输出值 (默认 1/0)
-#          option sim_qslot_s0/s1      模组 AT+QUIMSLOT 值 (默认 1/1)
+#          option sim_gpio_s0/s1       5gsim GPIO 输出值 (默认 0/1: 卡槽1->5gsim=0, 卡槽2->5gsim=1)
+#          option sim_qslot_s0/s1      模组内部 SIM 接口值 (Quectel: AT+QUIMSLOT, 默认 1/1;
+#                                      Fibocom: 按卡槽固定 GTDUALSIM=0/1, 不使用此值)
 #      注意: 新版 uci CLI 对不存在的配置文件直接 `uci set` 会报错, 首次创建直接写文件。
 #
 #   2. 给 network.lan 增加 192.168.101.1/24 别名地址 (模组 Web UI 管理地址)
@@ -58,8 +59,8 @@ config main 'main'
 	option simcfg_ftstart_1 '07:00'
 	option simcfg_ftend_0 '23:30'
 	option simcfg_ftend_1 '23:30'
-	option sim_gpio_s0 '1'
-	option sim_gpio_s1 '0'
+	option sim_gpio_s0 '0'
+	option sim_gpio_s1 '1'
 	option sim_qslot_s0 '1'
 	option sim_qslot_s1 '1'
 EOF
@@ -71,12 +72,22 @@ uci -q get zx7981pm_sim.main >/dev/null 2>&1 || {
 	uci -q set zx7981pm_sim.main=main
 }
 for kv in simsel=0 simauto=0 simauto_down=4 simauto_s0=1 simauto_s1=1 \
-	sim_gpio_s0=1 sim_gpio_s1=0 sim_qslot_s0=1 sim_qslot_s1=1 \
+	sim_gpio_s0=0 sim_gpio_s1=1 sim_qslot_s0=1 sim_qslot_s1=1 \
 	simcfg_ft_0=0 simcfg_ft_1=0 simcfg_ftstart_0=07:00 simcfg_ftstart_1=07:00 \
 	simcfg_ftend_0=23:30 simcfg_ftend_1=23:30; do
 	k=${kv%%=*}; v=${kv#*=}
 	uci -q get "zx7981pm_sim.main.$k" >/dev/null 2>&1 || uci -q set "zx7981pm_sim.main.$k=$v"
 done
+
+# 迁移: 旧固件的 5gsim GPIO 映射写反了 (sim_gpio_s0=1/sim_gpio_s1=0),
+# 真机实测 FM150-AE 卡槽1 对应 5gsim=0, 卡槽2 对应 5gsim=1。
+# 仅当值仍是旧默认值时翻转, 用户手工改过的不动。
+if [ "$(uci -q get zx7981pm_sim.main.sim_gpio_s0)" = "1" ] && \
+   [ "$(uci -q get zx7981pm_sim.main.sim_gpio_s1)" = "0" ]; then
+	uci -q set zx7981pm_sim.main.sim_gpio_s0='0'
+	uci -q set zx7981pm_sim.main.sim_gpio_s1='1'
+	logger -t zx7981pm-sim "migrated 5gsim gpio mapping (slot1=0, slot2=1)"
+fi
 uci -q commit zx7981pm_sim
 
 # ---------------- 2) network.lan 增加 192.168.101.1/24 别名 ----------------

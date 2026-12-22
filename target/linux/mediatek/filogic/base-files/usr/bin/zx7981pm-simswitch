@@ -39,14 +39,16 @@ if ! sim_lock_acquire 60; then
 	exit 1
 fi
 
-# 取 GPIO / QUIMSLOT 映射 (默认: 卡槽1 -> 5gsim=1 + QUIMSLOT=1; 卡槽2 -> 5gsim=0 + QUIMSLOT=1)
+# 取 GPIO / 模组内部 SIM 接口映射:
+#   真机实测 (FM150-AE): 卡槽1 -> 5gsim=0, 卡槽2 -> 5gsim=1
+#   模组内部接口由 sim_modem_qslot_for 按厂商换算 (Fibocom: 卡槽1=0/卡槽2=1;
+#   Quectel: 沿用 uci sim_qslot_sN, 默认 1)
 if [ "$TARGET" = "1" ]; then
-	GPIO_VAL=$(sim_ucfg_default sim_gpio_s1 0)
-	QSLOT=$(sim_ucfg_default sim_qslot_s1 1)
+	GPIO_VAL=$(sim_ucfg_default sim_gpio_s1 1)
 else
-	GPIO_VAL=$(sim_ucfg_default sim_gpio_s0 1)
-	QSLOT=$(sim_ucfg_default sim_qslot_s0 1)
+	GPIO_VAL=$(sim_ucfg_default sim_gpio_s0 0)
 fi
+QSLOT=$(sim_modem_qslot_for "$TARGET")
 
 OLD_GPIO=$(sim_gpio_value)
 log "开始切卡: 目标 $(sim_slot_name "$TARGET") (simsel=$TARGET), 5gsim $OLD_GPIO -> $GPIO_VAL, QUIMSLOT=$QSLOT"

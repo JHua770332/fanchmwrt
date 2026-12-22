@@ -1,76 +1,83 @@
 #!/bin/sh /etc/rc.common
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# ZX7981PM 5G 模组上电时序控制
+# ZX7981PM 5G 模组上电控制
 #
-# 硬件 (对齐原厂 SDK mt7981b-ZX7981PM.dts):
-#   5gpower   GPIO25  5G 模组电源  (sysfs 逻辑值: 1 = 供电, 0 = 断电)
-#   5gpwrkey  GPIO2   5G 模组开机键 (0 -> 1 -> 0 脉冲 = 按一次开机键)
-#   5gsim     GPIO15  SIM 卡切换
+# 硬件 (DTS gpio-export, 均为 ACTIVE_LOW, sysfs value 为逻辑值):
+#   5gpower   GPIO25  5G 模组电源  (sysfs 1 = 供电, 0 = 断电)
+#   5gpwrkey  GPIO2   5G 模组开机键 (sysfs 1 = 松开/物理低, 0 = 按下/物理高)
+#   5gsim     GPIO15  SIM 卡槽切换
 #   fan       GPIO5   散热风扇
 #
-# 实测 (真机 Quectel RM500U-CN, 2c7c:0900):
-#   - 只给 5gpower=1 不按开机键: 模组可能在约 20s 时短暂枚举出
-#     ttyUSB0-4, 但约 18s 后(开机约 38s) USB 整体掉线且不再枚举,
-#     QModem 无法识别。真机日志实测 (刷机后): 19.9s 枚举 -> 38.3s disconnect。
-#   - 必须每次开机都执行完整时序: 断电 5gpower=0 -> 上电 5gpower=1 -> 等 2s ->
-#     5gpwrkey 0->1->0 脉冲, 模组才会稳定枚举成
-#     cdc_ether usb0 + option ttyUSB0-4, 被 QModem 识别为 rm500u-cn,
-#     并保持在线(实测 >2 分钟无掉线)。
-#   - 因此不要因为 /dev/ttyUSB* 已存在就跳过时序: 那是模组未按开机键的
-#     不稳定枚举, 跳过会导致随后掉线。本脚本始终执行完整时序。
-#   - 注意: /etc/config/system 里 system.5gpower 的 gpio_switch 默认值
-#     必须是 1 (供电), 否则 S94gpio_switch 会把刚上电的模组再次断电。
-#   - 本脚本 START=95, 排在 S94gpio_switch 之后执行, 这样即使老配置里
-#     system.5gpower.value 仍是 0, 也会在开机最后被重新上电+脉冲修正。
+# === 为什么不能再"按开机键"(2026-12 真机排查结论) ===
+# 本板 5gpwrkey 是"高电平按下"型开机键:
+#   sysfs value=0 (active_low=1) -> 物理高 = 按住开机键
+#   sysfs value=1              -> 物理低 = 松开
+# 实测 (Fibocom FM150-AE, VID 2cb7:0104, 固件 89602.1000.00.04.07.27):
+#   - 模组上电 (5gpower=1) 且开机键松开 (5gpwrkey=1) 时, 约 20s 自动枚举
+#     ttyUSB0-3 + cdc-wdm0 + wwan0, 稳定在线;
+#   - 对已开机的模组按一下开机键 (0->1->0 脉冲) 等于按电源键: 立即关机,
+#     USB 立刻 disconnect 且不再枚举;
+#   - 5gpwrkey 停在 value=0 (按住) 时模组永远不开机。
+# 早期脚本针对 RM500U-CN 写的 "断电->上电->pwrkey 0->1->0 脉冲" 时序,
+# 对 FM150-AE 恰好是"开机后再按一下电源键关机", 这就是模组无法识别/掉线的根因。
 #
-# 本脚本在仓库中必须保持 100755 (可执行), 否则 S95zx7981pm-modem 不会执行。
+# 现行策略 (两款模组通用):
+#   1) 5gpwrkey 始终置 1 (松开), 绝不产生按键脉冲;
+#   2) 5gpower 断电 2s 再上电, 让模组干净复位后自动开机;
+#   3) 等待枚举 (后台最多 40s, 不阻塞开机), 枚举到 ttyUSB* 即成功。
+#   若模组此前已枚举 (例如热重启本服务), 不重复断电, 直接保持 5gpower=1。
+#
+# 注意: /etc/config/system 里 system.5gpwrkey 的 gpio_switch 默认值必须是 1
+# (松开), 否则 S94gpio_switch 会在本脚本执行前把开机键按住。见
+# /etc/board.d/03_gpio_switches 与 /etc/uci-defaults/99_zx7981pm_qmodem。
 
 START=95
 STOP=10
 
 USE_PROCD=1
 
-# 导出 GPIO (依赖 DTS 的 gpio-export 已生效, 这里仅做兜底)
-export_gpio() {
-	for g in 25 2 15 5; do
-		[ -d "/sys/class/gpio/gpio$g" ] || \
-			echo $g > /sys/class/gpio/export 2>/dev/null
-	done
+# gpio-export 已在 DTS 中导出命名 GPIO (/sys/class/gpio/5gpower 等),
+# 不再执行 legacy `echo N > /sys/class/gpio/export` (那会刷 invalid GPIO 日志)。
+gpio_ready() {
+	[ -e /sys/class/gpio/5gpower/value ] && [ -e /sys/class/gpio/5gpwrkey/value ]
+}
+
+# 模组当前是否已枚举出 USB 串口
+modem_is_enumerated() {
+	ls /dev/ttyUSB* >/dev/null 2>&1
 }
 
 modem_power_on() {
-	# 始终执行完整上电时序: 模组上电但未按开机键时可能短暂枚举后掉线,
-	# 不能因为 /dev/ttyUSB* 已存在就跳过 (真机实测会 38s 掉线不再枚举)。
-	# 1) 先断电 1s, 确保模组彻底复位
-	echo 0 > /sys/class/gpio/5gpower/value 2>/dev/null
-	sleep 1
-
-	# 2) 上电并等待电源稳定
-	echo 1 > /sys/class/gpio/5gpower/value 2>/dev/null
-	sleep 2
-
-	# 3) 开机键脉冲: 0 -> 1 -> 0
-	echo 0 > /sys/class/gpio/5gpwrkey/value 2>/dev/null
-	sleep 1
+	# 1) 开机键始终松开 (物理低): 不能按, 按了 FM150 会关机
 	echo 1 > /sys/class/gpio/5gpwrkey/value 2>/dev/null
-	sleep 1
-	echo 0 > /sys/class/gpio/5gpwrkey/value 2>/dev/null
 
-	logger -t zx7981pm-modem "5G modem power-on sequence done (5gpower=1, pwrkey pulsed)"
+	# 2) 已枚举则保持供电不动 (热重启服务时不打断在线模组)
+	if modem_is_enumerated; then
+		echo 1 > /sys/class/gpio/5gpower/value 2>/dev/null
+		logger -t zx7981pm-modem "5G modem already enumerated, keep power on (5gpower=1, pwrkey released)"
+		return 0
+	fi
+
+	# 3) 干净复位: 断电 2s -> 上电, 模组自动开机
+	echo 0 > /sys/class/gpio/5gpower/value 2>/dev/null
+	sleep 2
+	echo 1 > /sys/class/gpio/5gpower/value 2>/dev/null
+
+	logger -t zx7981pm-modem "5G modem power-on done (5gpower=1, pwrkey released, no key pulse)"
 }
 
-# 后台确认模组是否在约 25s 内枚举 (不阻塞开机), 并把结果写日志便于排查
+# 后台确认模组是否在 40s 内枚举 (不阻塞开机), 结果写日志便于排查
 modem_wait_enumerated() {
 	(
-		for i in $(seq 1 25); do
-			if ls /dev/ttyUSB* >/dev/null 2>&1; then
-				logger -t zx7981pm-modem "5G modem enumerated after power-on sequence (ttyUSB: $(ls /dev/ttyUSB* | tr '\n' ' '))"
+		for i in $(seq 1 40); do
+			if modem_is_enumerated; then
+				logger -t zx7981pm-modem "5G modem enumerated after power-on ($(ls /dev/ttyUSB* | tr '\n' ' '))"
 				return 0
 			fi
 			sleep 1
 		done
-		logger -t zx7981pm-modem "WARNING: 5G modem not enumerated within 25s after power-on sequence"
+		logger -t zx7981pm-modem "WARNING: 5G modem not enumerated within 40s after power-on"
 	) &
 }
 
@@ -82,7 +89,11 @@ modem_power_off() {
 start_service() {
 	[ "$(board_name)" = "zhixin,zx7981pm" ] || return 0
 
-	export_gpio
+	gpio_ready || {
+		logger -t zx7981pm-modem "ERROR: gpio-export nodes missing (5gpower/5gpwrkey)"
+		return 0
+	}
+
 	modem_power_on
 	modem_wait_enumerated
 }

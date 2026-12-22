@@ -6,11 +6,14 @@
 #
 # 硬件说明:
 #   5gsim (GPIO15, ACTIVE_LOW, sysfs 为逻辑值) 用于切换两个 nano-SIM 卡槽。
-#   默认映射: 卡槽1 (simsel=0) -> 5gsim=1, 卡槽2 (simsel=1) -> 5gsim=0
-#   模组 (RM500U-CN) 固定使用内部 SIM1 接口 (AT+QUIMSLOT=1) 读卡。
+#   真机实测 (FM150-AE): 卡槽1 (simsel=0) 对应 5gsim=0, 卡槽2 (simsel=1) 对应 5gsim=1;
+#   仅 5gsim=0 时插在卡槽1 的 SIM 能读到 (AT+CPIN? READY), 5gsim=1 为空槽。
+#   模组内部 SIM 接口:
+#     Quectel RM500U-CN: AT+QUIMSLOT=1 (固定 SIM1)
+#     Fibocom FM150-AE:  AT+GTDUALSIM=0 为 SUB1 (卡槽1, 插卡), =1 为 SUB2 (空槽)
 #   若实际硬件映射不同, 可在 /etc/config/zx7981pm_sim 中调整:
 #     sim_gpio_s0 / sim_gpio_s1   GPIO 输出值
-#     sim_qslot_s0 / sim_qslot_s1 模组 AT+QUIMSLOT 值
+#     sim_qslot_s0 / sim_qslot_s1 模组内部 SIM 接口值 (Quectel=QUIMSLOT, Fibocom=GTDUALSIM)
 
 SIM_CFG_NAME="zx7981pm_sim"
 SIM_CFG_SECTION="main"
@@ -224,6 +227,27 @@ sim_modem_set_simslot() {
 	case "$(sim_modem_vendor)" in
 		fibocom) sim_at "AT+GTDUALSIM=$n" 4 2>/dev/null ;;
 		*) sim_at "AT+QUIMSLOT=$n" 4 2>/dev/null ;;
+	esac
+}
+
+# 把"用户卡槽号 (0=卡槽1, 1=卡槽2)"换算成模组内部 SIM 接口值:
+#   Fibocom FM150-AE: 卡槽1 -> GTDUALSIM=0 (SUB1, 插卡), 卡槽2 -> GTDUALSIM=1 (SUB2)
+#   Quectel RM500U-CN: 沿用 uci sim_qslot_sN (默认 1, 固定内部 SIM1)
+# 真机实测: FM150 在 GTDUALSIM=1 时 AT+CPIN? 返回 ERROR (SUB2 空槽),
+# 只有 GTDUALSIM=0 能读到卡, 因此不能再沿用 uci 里 Quectel 的默认值 1。
+sim_modem_qslot_for() {
+	local target=$1
+	case "$(sim_modem_vendor)" in
+		fibocom)
+			case "$target" in 1) echo 1 ;; *) echo 0 ;; esac
+			;;
+		*)
+			if [ "$target" = "1" ]; then
+				sim_ucfg_default sim_qslot_s1 1
+			else
+				sim_ucfg_default sim_qslot_s0 1
+			fi
+			;;
 	esac
 }
 

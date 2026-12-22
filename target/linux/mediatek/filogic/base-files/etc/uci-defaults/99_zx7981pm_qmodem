@@ -27,6 +27,14 @@ if [ "$(uci -q get system.5gpower.gpio_pin)" = "5gpower" ]; then
 	uci -q commit system
 fi
 
+# 5gpwrkey 为高电平按下型开机键 (sysfs value=1 = 松开/物理低, 0 = 按住):
+# 旧默认 system.5gpwrkey.value='0' 会在开机时一直按住开机键, 模组无法开机
+# (FM150-AE 实测: 5gpwrkey=0 时永不上线; =1 时上电自动枚举)。迁移成 1。
+if [ "$(uci -q get system.5gpwrkey.gpio_pin)" = "5gpwrkey" ]; then
+	uci -q set system.5gpwrkey.value='1'
+	uci -q commit system
+fi
+
 # 旧固件 overlay 上 /etc/rc.d 里可能残留 zx7981pm-modem 的 whiteout / 损坏符号链接,
 # 导致 /etc/init.d/zx7981pm-modem enable 失败 (Stale file handle / File exists),
 # 开机不会执行 S95zx7981pm-modem。这里清掉 upper 里的残留并确保启动链接存在。

@@ -71,7 +71,7 @@ end
 local function ensure_config()
 	local path = "/etc/config/" .. SIM_CFG
 	if not fs.access(path) then
-		fs.writefile(path, "config main 'main'\n\toption simsel '0'\n\toption simauto '0'\n\toption simauto_down '4'\n\toption simauto_s0 '1'\n\toption simauto_s1 '1'\n\toption sim_gpio_s0 '1'\n\toption sim_gpio_s1 '0'\n\toption sim_qslot_s0 '1'\n\toption sim_qslot_s1 '1'\n")
+		fs.writefile(path, "config main 'main'\n\toption simsel '0'\n\toption simauto '0'\n\toption simauto_down '4'\n\toption simauto_s0 '1'\n\toption simauto_s1 '1'\n\toption sim_gpio_s0 '0'\n\toption sim_gpio_s1 '1'\n\toption sim_qslot_s0 '1'\n\toption sim_qslot_s1 '1'\n")
 	end
 	local uci = require("luci.model.uci").cursor()
 	if not uci:get(SIM_CFG, SIM_SEC) then
@@ -127,8 +127,8 @@ local function read_cfg(uci)
 	cfg.simauto_s1 = uci:get(SIM_CFG, SIM_SEC, "simauto_s1") or "1"
 	cfg.simauto_sig0 = uci:get(SIM_CFG, SIM_SEC, "simauto_sig0") or ""
 	cfg.simauto_sig1 = uci:get(SIM_CFG, SIM_SEC, "simauto_sig1") or ""
-	cfg.sim_gpio_s0 = uci:get(SIM_CFG, SIM_SEC, "sim_gpio_s0") or "1"
-	cfg.sim_gpio_s1 = uci:get(SIM_CFG, SIM_SEC, "sim_gpio_s1") or "0"
+	cfg.sim_gpio_s0 = uci:get(SIM_CFG, SIM_SEC, "sim_gpio_s0") or "0"
+	cfg.sim_gpio_s1 = uci:get(SIM_CFG, SIM_SEC, "sim_gpio_s1") or "1"
 	for _, n in ipairs({ "0", "1" }) do
 		cfg.simcfg[n] = {
 			roam = uci:get(SIM_CFG, SIM_SEC, "simcfg_roam_" .. n) or "",

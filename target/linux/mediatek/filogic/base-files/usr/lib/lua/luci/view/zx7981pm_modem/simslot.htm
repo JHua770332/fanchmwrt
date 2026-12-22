@@ -422,7 +422,7 @@
       $('#slot-card-' + n).toggleClass('active', cur === n && switching === null).toggleClass('pending', pickSlot === n && pickSlot !== cur);
       $('#slot-badge-' + n).toggleClass('on', cur === n).text(cur === n ? (switching !== null ? '切换中' : '当前使用') : '');
       $('#slot-badge-' + n).toggle(cur === n);
-      var gpio = n === '0' ? (cfg.sim_gpio_s0 !== undefined ? cfg.sim_gpio_s0 : '1') : (cfg.sim_gpio_s1 !== undefined ? cfg.sim_gpio_s1 : '0');
+      var gpio = n === '0' ? (cfg.sim_gpio_s0 !== undefined ? cfg.sim_gpio_s0 : '0') : (cfg.sim_gpio_s1 !== undefined ? cfg.sim_gpio_s1 : '1');
       var sub = '5gsim GPIO = ' + gpio;
       if (cur === n && s.gpio !== undefined && s.gpio !== '') sub += '（实际 ' + s.gpio + '）';
       $('#slot-sub-' + n).text(sub);

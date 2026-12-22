@@ -90,6 +90,23 @@ if [ "$(uci -q get zx7981pm_sim.main.sim_gpio_s0)" = "1" ] && \
 fi
 uci -q commit zx7981pm_sim
 
+# 同步: system.5gsim.value 是 S94gpio_switch 开机时写 5gsim 的值,
+# 旧默认值 1 (= 卡槽2, 空槽) 与 zx7981pm_sim.simsel=0 (卡槽1) 不一致,
+# 重启后会把 mux 切到空槽导致 SIM_ABSENT。这里按当前 simsel 校正。
+_sim_sel=$(uci -q get zx7981pm_sim.main.simsel 2>/dev/null)
+case "$_sim_sel" in
+	1) _sim_gpio=$(uci -q get zx7981pm_sim.main.sim_gpio_s1 2>/dev/null) ;;
+	*) _sim_gpio=$(uci -q get zx7981pm_sim.main.sim_gpio_s0 2>/dev/null) ;;
+esac
+case "$_sim_gpio" in 0|1) ;; *) _sim_gpio=0 ;; esac
+if [ "$(uci -q get system.5gsim.gpio_pin)" = "5gsim" ] && \
+   [ "$(uci -q get system.5gsim.value)" != "$_sim_gpio" ]; then
+	uci -q set system.5gsim.value="$_sim_gpio"
+	uci -q commit system
+	logger -t zx7981pm-sim "synced system.5gsim.value=$_sim_gpio (simsel=$_sim_sel)"
+fi
+[ -e /sys/class/gpio/5gsim/value ] && echo "$_sim_gpio" > /sys/class/gpio/5gsim/value 2>/dev/null
+
 # ---------------- 2) network.lan 增加 192.168.101.1/24 别名 ----------------
 if ! uci -q get network.lan.ipaddr | grep -q '192\.168\.101\.1'; then
 	uci add_list network.lan.ipaddr='192.168.101.1/24'

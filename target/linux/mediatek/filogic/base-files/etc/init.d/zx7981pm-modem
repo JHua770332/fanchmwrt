@@ -86,6 +86,40 @@ modem_power_off() {
 	logger -t zx7981pm-modem "5G modem powered off (5gpower=0)"
 }
 
+# 按 zx7981pm_sim.simsel 把 5gsim 切到当前卡槽, 必须在模组上电前完成:
+#   S94gpio_switch 会按 system.5gsim.value 写 5gsim, 旧配置默认值是 1
+#   (= 卡槽2, 空槽); 若当前 simsel=0 (卡槽1) 但 5gsim 被写成 1, 模组读到
+#   空卡槽 -> SIM_ABSENT / CPIN ERROR。这里开机时强制按 simsel 校正,
+#   并把 system.5gsim.value 同步成一致值 (下次 S94 也不会写错)。
+sim_gpio_sync() {
+	local sel g cur
+
+	[ -e /sys/class/gpio/5gsim/value ] || return 0
+
+	sel=$(uci -q get zx7981pm_sim.main.simsel 2>/dev/null)
+	case "$sel" in
+		1)
+			g=$(uci -q get zx7981pm_sim.main.sim_gpio_s1 2>/dev/null)
+			g=${g:-1}
+			;;
+		*)
+			sel=0
+			g=$(uci -q get zx7981pm_sim.main.sim_gpio_s0 2>/dev/null)
+			g=${g:-0}
+			;;
+	esac
+	case "$g" in 0|1) ;; *) g=0 ;; esac
+
+	echo "$g" > /sys/class/gpio/5gsim/value 2>/dev/null
+
+	cur=$(uci -q get system.5gsim.value 2>/dev/null)
+	if [ "$cur" != "$g" ]; then
+		uci -q set system.5gsim.value="$g" && uci -q commit system
+	fi
+
+	logger -t zx7981pm-modem "5gsim synced to simsel=$sel (5gsim=$g)"
+}
+
 start_service() {
 	[ "$(board_name)" = "zhixin,zx7981pm" ] || return 0
 
@@ -94,6 +128,8 @@ start_service() {
 		return 0
 	}
 
+	# SIM 卡槽 mux 必须在模组上电前就位
+	sim_gpio_sync
 	modem_power_on
 	modem_wait_enumerated
 }

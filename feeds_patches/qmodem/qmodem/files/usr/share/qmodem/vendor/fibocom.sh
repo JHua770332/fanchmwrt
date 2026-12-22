@@ -740,8 +740,12 @@ sim_info()
     fi
 
     #ISP（互联网服务提供商）
+    # 注意: grep "+COPS" 会同时匹配回显行 "AT+COPS?", 再 awk -F'"' 取第 2 段
+    # 会拿到整段输出 (含换行) -> 页面显示 "\n46000"。只取 +COPS: 响应行。
     at_command="AT+COPS?"
-    isp=$(at ${at_port} ${at_command} | grep "+COPS" | awk -F'"' '{print $2}')
+    isp=$(at ${at_port} ${at_command} | grep "^+COPS:" | awk -F'"' '{print $2}' | head -1 | tr -d '\r\n')
+    # 未注册/无运营商名时 +COPS: 0 没有引号, 退回取 PLMN (第 3 段)
+    [ -z "$isp" ] && isp=$(at ${at_port} ${at_command} | grep "^+COPS:" | awk -F',' '{print $3}' | tr -d '"\r\n' | head -1)
     # if [ "$isp" = "CHN-CMCC" ] || [ "$isp" = "CMCC" ]|| [ "$isp" = "46000" ]; then
     #     isp="中国移动"
     # elif [ "$isp" = "CHN-UNICOM" ] || [ "$isp" = "UNICOM" ] || [ "$isp" = "46001" ]; then

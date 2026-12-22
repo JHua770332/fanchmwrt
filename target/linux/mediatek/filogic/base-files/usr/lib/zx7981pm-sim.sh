@@ -178,15 +178,21 @@ sim_modem_temp() {
 	local out tmp v
 	case "$(sim_modem_vendor)" in
 		fibocom)
+			# FM150-AE 实测返回 "+MTSM: 36.3" (带小数), 需取整数部分;
+			# 不能 tr -cd 0-9 (会拼成 363 被判越界), 用 sed 取首个数字段再截断
 			out=$(sim_at 'AT+MTSM=1,6' 4 2>/dev/null)
-			tmp=$(printf '%s\n' "$out" | sed -n 's/^+MTSM:[[:space:]]*//p' | head -1 | tr -cd '0-9')
+			tmp=$(printf '%s\n' "$out" | sed -n 's/^+MTSM:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)
 			if [ -z "$tmp" ]; then
 				out=$(sim_at 'AT+GTLADC' 4 2>/dev/null)
-				tmp=$(printf '%s\n' "$out" | grep -i 'cpu' | awk '{print $2}' | tr -cd '0-9' | cut -c1-2)
+				tmp=$(printf '%s\n' "$out" | grep -i 'cpu' | awk '{print $2}' | sed -n 's/^\([0-9][0-9]*\).*/\1/p' | head -1 | cut -c1-2)
 			fi
 			if [ -z "$tmp" ]; then
 				out=$(sim_at 'AT+MTSM=1' 4 2>/dev/null)
-				tmp=$(printf '%s\n' "$out" | sed -n 's/^+MTSM:[[:space:]]*//p' | head -1 | tr -cd '0-9' | cut -c1-2)
+				tmp=$(printf '%s\n' "$out" | sed -n 's/^+MTSM:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1 | cut -c1-2)
+			fi
+			if [ -z "$tmp" ]; then
+				out=$(sim_at 'AT+GTSENRDTEMP=1' 4 2>/dev/null)
+				tmp=$(printf '%s\n' "$out" | sed -n 's/^+GTSENRDTEMP:[[:space:]]*[^,]*,[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1 | cut -c1-2)
 			fi
 			;;
 		*)

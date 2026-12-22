@@ -123,6 +123,18 @@ jobs:
           # 温度卡悬停浮层: .gp 改为 fixed 定位 + 坐标计算 (避免被 .mini overflow:hidden 裁剪)
           grep -q "placeJhwrtTempTip" "$f"
           grep -q "position: fixed" "$f"
+          # 温度三源 (CPU/WiFi/5G 模组): 6.12 内核 mt7915 温度在 phyN/hwmonX/temp1_input,
+          # Fibocom 模组 AT+MTSM 返回带小数 ("+MTSM: 36.3"), 需取整数部分
+          BF=target/linux/mediatek/filogic/base-files
+          grep -q "phy\*/hwmon\*/temp1_input" "$BF/usr/lib/lua/luci/controller/zx7981pm_temps.lua"
+          grep -q "phy_hwmon_temps" "$BF/usr/lib/lua/luci/controller/zx7981pm_temps.lua"
+          grep -q "phy\*/hwmon\*/temp1_input" "$BF/usr/bin/zx7981pm-modtemp"
+          grep -q "AT+MTSM=1,6" "$BF/usr/lib/zx7981pm-sim.sh"
+          grep -q "GTSENRDTEMP" "$BF/usr/lib/zx7981pm-sim.sh"
+          test -x "$BF/usr/bin/zx7981pm-modtemp" || { echo "zx7981pm-modtemp 缺少可执行权限"; exit 1; }
+          # fwxd: dashboard 主接口 wifi_temp 也要能从 hwmon 读 mt7915 温度
+          grep -q "hwmon" package/fcm/fwxd/src/fwx_ubus.c
+          grep -q "mt7915" package/fcm/fwxd/src/fwx_ubus.c
           # 主题: 服务选项图标/映射与版本号样式
           test -s package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/fanchmwrt/icons/fwx_services.svg
           grep -q "fwx_services" package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/resources/menu-fanchmwrt.js

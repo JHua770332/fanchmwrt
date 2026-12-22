@@ -58,8 +58,11 @@ local function read_modcache()
 end
 
 local function refresh_async()
+	-- 可执行位丢失时 (base-files 权限问题) 退回用 sh 解释执行, 保证模组温度能刷新
 	if fs.access(BIN, "x") then
 		os.execute(BIN .. " --refresh >/dev/null 2>&1 &")
+	elseif fs.access(BIN, "r") then
+		os.execute("sh " .. BIN .. " --refresh >/dev/null 2>&1 &")
 	end
 end
 
@@ -118,25 +121,73 @@ local function uci_ifname_band()
 	return map
 end
 
-local function phy_temp(p)
+local function read_temp_file(path)
+	local raw = tonumber((fs.readfile(path) or ""):match("%-?%d+"))
+	if not raw then return nil end
+	local t = raw > 1000 and math.floor(raw / 1000 + 0.5) or raw
+	if t > 0 and t <= 150 then return t end
+	return nil
+end
+
+-- mt7915/mt76 温度: 新内核 (6.12) hwmon 直接挂在 phy 下 (phyN/hwmonX/temp1_input),
+-- 老内核为 phyN/temperature; 都没有时扫描 /sys/class/hwmon 按 name 匹配无线芯片
+-- 注意: nixio.fs.glob 只在每级目录都带通配符时可靠, 固定目录下的通配符不生效,
+--       所以用 phy*/hwmon*/temp1_input 全局匹配后再从路径里取 phy 名
+local function phy_hwmon_temps()
+	local map = {}
+	for h in (fs.glob("/sys/class/ieee80211/phy*/hwmon*/temp1_input") or function() end) do
+		local phy = h:match("/(phy%d+)/hwmon%d+/temp1_input$")
+		local t = read_temp_file(h)
+		if phy and t and not map[phy] then map[phy] = t end
+	end
+	for h in (fs.glob("/sys/class/ieee80211/phy*/device/hwmon/hwmon*/temp1_input") or function() end) do
+		local phy = h:match("/(phy%d+)/")
+		local t = read_temp_file(h)
+		if phy and t and not map[phy] then map[phy] = t end
+	end
+	return map
+end
+
+local function phy_temp(p, hwmap)
 	local v = num((fs.readfile(p .. "/temperature") or ""):match("%-?%d+"))
 	if v > 0 then return v end
-	for h in (fs.glob(p .. "/device/hwmon/hwmon*") or function() end) do
-		local raw = tonumber((fs.readfile(h .. "/temp1_input") or ""):match("%-?%d+"))
-		if raw then
-			local t = raw > 1000 and math.floor(raw / 1000 + 0.5) or raw
-			if t > 0 and t <= 150 then return t end
+	local phy = p:match("(phy%d+)$")
+	if phy and hwmap and hwmap[phy] then return hwmap[phy] end
+	return nil
+end
+
+local function hwmon_wifi_temp()
+	local best
+	for h in (fs.glob("/sys/class/hwmon/hwmon*/name") or function() end) do
+		local name = (fs.readfile(h) or ""):lower()
+		if name:match("mt7915") or name:match("mt76") or name:match("wifi") or name:match("wlan") then
+			local t = read_temp_file((h:gsub("/name$", "/temp1_input")))
+			if t and (not best or t > best) then best = t end
 		end
 	end
-	return nil
+	return best
+end
+
+-- 由 iw phy <phy> info 的首个频率推断频段 (uci 没写 ifname / 无 netdev 时的可靠兜底)
+local function iw_phy_band(phy)
+	if not phy or not fs.access("/usr/sbin/iw", "x") then return nil end
+	local out = util.exec("/usr/sbin/iw phy " .. phy .. " info 2>/dev/null") or ""
+	local f = out:match("%*%s*(%d+)%.?%d*%s*MHz")
+	local freq = tonumber(f)
+	if not freq then return nil end
+	if freq < 3000 then return "2.4G" end
+	if freq < 5925 then return "5G" end
+	return "6G"
 end
 
 local function read_wifi(modcache)
 	local wifi, seen = {}, {}
 	local bands = uci_ifname_band()
+	local hwmap = phy_hwmon_temps()
 	for p in (fs.glob("/sys/class/ieee80211/phy*") or function() end) do
-		local t = phy_temp(p)
+		local t = phy_temp(p, hwmap)
 		if t then
+			local phy = p:match("(phy%d+)$")
 			local band = nil
 			for npath in (fs.glob(p .. "/device/net/*") or function() end) do
 				local n = npath:match("([^/]+)$")
@@ -145,12 +196,18 @@ local function read_wifi(modcache)
 					if band then break end
 				end
 			end
+			band = band or iw_phy_band(phy)
 			band = band or "WiFi"
 			if not seen[band] then
 				seen[band] = true
 				wifi[#wifi + 1] = { band = band, temp = t }
 			end
 		end
+	end
+	-- phy 目录没读出时, 兜底扫 /sys/class/hwmon 里的 mt7915/mt76
+	if #wifi == 0 then
+		local ht = hwmon_wifi_temp()
+		if ht then wifi[1] = { band = "WiFi", temp = ht } end
 	end
 	-- sysfs 读不到时退回 modtemp 缓存值 (整机一个温度)
 	if #wifi == 0 and modcache and modcache.wifi > 0 then

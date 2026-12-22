@@ -5332,7 +5332,68 @@ static int get_wifi_temperature(void) {
             }
         }
     }
-    
+
+    /* 6.12 内核 mt7915 不再提供 phyN/temperature, 温度在 hwmon:
+       /sys/class/ieee80211/phyN/hwmonX/temp1_input (毫摄氏度) */
+    for (i = 0; i < 10; i++) {
+        char dir_path[256] = {0};
+        DIR *hw_root = NULL;
+        struct dirent *hw_entry;
+
+        snprintf(dir_path, sizeof(dir_path), "/sys/class/ieee80211/phy%d/hwmon", i);
+        hw_root = opendir(dir_path);
+        if (!hw_root) {
+            continue;
+        }
+        while ((hw_entry = readdir(hw_root)) != NULL) {
+            char input_path[384] = {0};
+            int t = -1;
+
+            if (strncmp(hw_entry->d_name, "hwmon", 5) != 0) {
+                continue;
+            }
+            snprintf(input_path, sizeof(input_path), "%s/%s/temp1_input", dir_path, hw_entry->d_name);
+            t = get_temperature_from_file(input_path);
+            if (t > 0) {
+                closedir(hw_root);
+                return t;
+            }
+        }
+        closedir(hw_root);
+    }
+
+    /* 兜底: 扫描 /sys/class/hwmon, 按 name 匹配无线芯片 (mt7915_phy0 / mt76...) */
+    {
+        DIR *hw_root = opendir("/sys/class/hwmon");
+        struct dirent *hw_entry;
+
+        if (hw_root) {
+            while ((hw_entry = readdir(hw_root)) != NULL) {
+                char name_path[320] = {0};
+                char input_path[320] = {0};
+                char hw_name[64] = {0};
+
+                if (strncmp(hw_entry->d_name, "hwmon", 5) != 0) {
+                    continue;
+                }
+                snprintf(name_path, sizeof(name_path), "/sys/class/hwmon/%s/name", hw_entry->d_name);
+                if (read_file_buf(name_path, hw_name, sizeof(hw_name)) <= 0) {
+                    continue;
+                }
+                if (!strstr(hw_name, "mt7915") && !strstr(hw_name, "mt76") &&
+                    !strstr(hw_name, "wifi") && !strstr(hw_name, "wlan")) {
+                    continue;
+                }
+                snprintf(input_path, sizeof(input_path), "/sys/class/hwmon/%s/temp1_input", hw_entry->d_name);
+                temp_degrees = get_temperature_from_file(input_path);
+                if (temp_degrees > 0) {
+                    closedir(hw_root);
+                    return temp_degrees;
+                }
+            }
+            closedir(hw_root);
+        }
+    }
 
     return -1;
 }

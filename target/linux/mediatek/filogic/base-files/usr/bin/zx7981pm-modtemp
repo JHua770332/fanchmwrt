@@ -81,17 +81,30 @@ read_cpu() {
 
 read_wifi() {
 	local t v
+	# 6.12 内核 hwmon 直接挂在 phy 下 (phyN/hwmonX/temp1_input); 老内核为 phyN/temperature
 	for t in /sys/class/ieee80211/phy*/temperature; do
 		[ -r "$t" ] || continue
 		v=$(cat "$t" 2>/dev/null | tr -cd '0-9-')
 		valid_num "$v" && { printf '%s' "$v"; return 0; }
 	done
-	for t in /sys/class/ieee80211/phy*/device/hwmon/hwmon*/temp1_input; do
+	for t in /sys/class/ieee80211/phy*/hwmon/hwmon*/temp1_input /sys/class/ieee80211/phy*/device/hwmon/hwmon*/temp1_input; do
 		[ -r "$t" ] || continue
 		v=$(cat "$t" 2>/dev/null | tr -cd '0-9-')
 		[ -n "$v" ] || continue
 		[ "$v" -gt 1000 ] 2>/dev/null && v=$((v / 1000))
 		valid_num "$v" && { printf '%s' "$v"; return 0; }
+	done
+	# 兜底: /sys/class/hwmon 中 mt7915/mt76 温度
+	for t in /sys/class/hwmon/hwmon*/name; do
+		[ -r "$t" ] || continue
+		case "$(cat "$t" 2>/dev/null)" in
+			*mt7915*|*mt76*|*wifi*|*wlan*)
+				v=$(cat "${t%/name}/temp1_input" 2>/dev/null | tr -cd '0-9-')
+				[ -n "$v" ] || continue
+				[ "$v" -gt 1000 ] 2>/dev/null && v=$((v / 1000))
+				valid_num "$v" && { printf '%s' "$v"; return 0; }
+				;;
+		esac
 	done
 	return 1
 }

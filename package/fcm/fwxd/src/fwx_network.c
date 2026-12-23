@@ -764,6 +764,24 @@ struct json_object *fwx_api_del_wan(struct json_object *req_obj) {
 }
 
 
+static int read_shortcut(struct uci_context *ctx, const char *name, struct json_object *data,
+                         char *ip, size_t ip_len, char *mask, size_t mask_len)
+{
+    struct uci_package *pkg = NULL;
+    if (uci_load(ctx, "network", &pkg) != UCI_OK)
+        return -1;
+    struct uci_section *s = uci_lookup_section(ctx, pkg, name);
+    int exists = s && !strcmp(s->type, "interface");
+    json_object_object_add(data, "exists", json_object_new_int(exists));
+    if (exists) {
+        get_interface_ipaddr_and_mask(ctx, s, ip, ip_len, mask, mask_len);
+        if (strchr(ip, '/'))
+            parse_ipaddr_list_token(ip, ip, ip_len, mask, mask_len);
+    }
+    uci_unload(ctx, pkg);
+    return 0;
+}
+
 struct json_object *fwx_api_get_lan_info(struct json_object *req_obj) {
     LOG_DEBUG("fwx_api_get_lan_info called\n");
     
@@ -786,23 +804,11 @@ struct json_object *fwx_api_get_lan_info(struct json_object *req_obj) {
     char dns1_str[32] = {0};
     char dns2_str[32] = {0};
     
-    {
-        char ipaddr_list_buf[128] = {0};
-        int list_ok = 0;
-
-        if (fwx_uci_get_list_value(ctx, "network.lan.ipaddr", ipaddr_list_buf, sizeof(ipaddr_list_buf), " ") == 0 &&
-            ipaddr_list_buf[0] != '\0') {
-            char *saveptr = NULL;
-            char *token = strtok_r(ipaddr_list_buf, " ", &saveptr);
-            if (token && parse_ipaddr_list_token(token, ipaddr_str, sizeof(ipaddr_str), netmask_str, sizeof(netmask_str)) == 0) {
-                list_ok = 1;
-            }
-        }
-
-        if (!list_ok) {
-            fwx_uci_get_value(ctx, "network.lan.ipaddr", ipaddr_str, sizeof(ipaddr_str));
-            fwx_uci_get_value(ctx, "network.lan.netmask", netmask_str, sizeof(netmask_str));
-        }
+    if (read_shortcut(ctx, "lan", data_obj, ipaddr_str, sizeof(ipaddr_str),
+                      netmask_str, sizeof(netmask_str))) {
+        uci_free_context(ctx);
+        json_object_put(data_obj);
+        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
     }
     fwx_uci_get_value(ctx, "network.lan.proto", proto_str, sizeof(proto_str));
     fwx_uci_get_value(ctx, "network.lan.gateway", gateway_str, sizeof(gateway_str));
@@ -965,8 +971,12 @@ struct json_object *fwx_api_get_wan_info(struct json_object *req_obj) {
     char username_str[128] = {0};
     char password_str[128] = {0};
     
-    fwx_uci_get_value(ctx, "network.wan.ipaddr", ipaddr_str, sizeof(ipaddr_str));
-    fwx_uci_get_value(ctx, "network.wan.netmask", netmask_str, sizeof(netmask_str));
+    if (read_shortcut(ctx, "wan", data_obj, ipaddr_str, sizeof(ipaddr_str),
+                      netmask_str, sizeof(netmask_str))) {
+        uci_free_context(ctx);
+        json_object_put(data_obj);
+        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
+    }
     fwx_uci_get_value(ctx, "network.wan.proto", proto_str, sizeof(proto_str));
     fwx_uci_get_value(ctx, "network.wan.gateway", gateway_str, sizeof(gateway_str));
     fwx_uci_get_value(ctx, "network.wan.username", username_str, sizeof(username_str));

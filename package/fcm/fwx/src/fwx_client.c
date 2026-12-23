@@ -18,6 +18,7 @@
 #include <linux/cdev.h>
 #include <linux/device.h>
 #include <linux/list.h>
+#include <linux/netfilter_ipv4.h>
 #include <linux/netfilter_ipv6.h>
 #include <linux/ipv6.h>
 #include <linux/in6.h>
@@ -552,7 +553,7 @@ int __af_visit_info_report(af_client_info_t *node)
 
 static inline int get_packet_dir(struct net_device *in)
 {
-	if (strstr(in->name, g_lan_ifname))
+	if (fwx_is_lan_device(in->name))
 	{
 		return PKT_DIR_UP;
 	}

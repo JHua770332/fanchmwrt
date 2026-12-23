@@ -8,6 +8,9 @@
 #include <linux/seq_file.h>
 #include <linux/list.h>
 #include <linux/sysctl.h>
+#include <linux/netdevice.h>
+#include <linux/seqlock.h>
+#include <linux/mutex.h>
 #include "fwx.h"
 #include "fwx_log.h"
 #include "fwx_mac_filter.h"
@@ -15,6 +18,7 @@
 #include "fwx_client.h"
 int af_log_lvl = 0;
 int fwx_test_mode = 0;
+int identity_debug;
 
 int g_record_enable = 0;
 int g_by_pass_accl = 1;
@@ -22,12 +26,112 @@ int g_user_mode = 0;
 int af_work_mode = AF_MODE_GATEWAY;
 unsigned int fwx_lan_ip = 0;
 unsigned int fwx_lan_mask = 0;
-char g_lan_ifname[64] = "br-lan";
 int g_tcp_rst = 1;
+int g_dns_filter = 1;
+static int flag_min;
+static int flag_max = 1;
 int g_feature_init = 0;
 char g_fwx_version[64] = FWX_VERSION;
 int g_feature_count = 0;
 char g_record_whitelist[1024] = {0};
+
+#define MAX_LAN_INTERFACES 16
+struct lan_interfaces {
+	unsigned int count;
+	char names[MAX_LAN_INTERFACES][IFNAMSIZ];
+};
+
+static struct lan_interfaces lan_devices = { .count = 1, .names = { "br-lan" } };
+static DEFINE_SEQLOCK(lan_lock);
+static DEFINE_MUTEX(lan_config_mutex);
+static char lan_names[MAX_LAN_INTERFACES * IFNAMSIZ + 2] = "br-lan";
+
+bool fwx_is_lan_device(const char *name)
+{
+	unsigned int seq, i, count;
+	bool found;
+
+	do {
+		seq = read_seqbegin(&lan_lock);
+		count = READ_ONCE(lan_devices.count);
+		found = false;
+		for (i = 0; i < count; i++) {
+			if (!strncmp(name, lan_devices.names[i], IFNAMSIZ)) {
+				found = true;
+				break;
+			}
+		}
+	} while (read_seqretry(&lan_lock, seq));
+	return found;
+}
+
+static int parse_lan_names(char *input, struct lan_interfaces *next)
+{
+	char *name;
+	unsigned int i;
+
+	while ((name = strsep(&input, ",")) != NULL) {
+		if (!*name || strlen(name) >= IFNAMSIZ || !strcmp(name, "lo") ||
+		    !strcmp(name, ".") || !strcmp(name, "..") ||
+		    strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-") != strlen(name))
+			return -EINVAL;
+		for (i = 0; i < next->count; i++)
+			if (!strcmp(name, next->names[i]))
+				break;
+		if (i < next->count)
+			continue;
+		if (next->count == MAX_LAN_INTERFACES)
+			return -E2BIG;
+		memcpy(next->names[next->count], name, strlen(name) + 1);
+		next->count++;
+	}
+	return next->count ? 0 : -EINVAL;
+}
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
+static int lan_handler(struct ctl_table *table, int write,
+#else
+static int lan_handler(const struct ctl_table *table, int write,
+#endif
+		       void *buffer, size_t *lenp, loff_t *ppos)
+{
+	struct ctl_table tmp = *table;
+	struct lan_interfaces next = {0};
+	char input[sizeof(lan_names)] = {0};
+	bool legacy = !strcmp(table->procname, "lan_ifname");
+	unsigned int i, used = 0;
+	int ret;
+
+	mutex_lock(&lan_config_mutex);
+	if (!write) {
+		tmp.data = legacy ? lan_devices.names[0] : lan_names;
+		ret = proc_dostring(&tmp, write, buffer, lenp, ppos);
+		goto out;
+	}
+	if (*ppos || *lenp >= sizeof(input)) {
+		ret = -EINVAL;
+		goto out;
+	}
+	tmp.data = input;
+	tmp.maxlen = sizeof(input);
+	ret = proc_dostring(&tmp, write, buffer, lenp, ppos);
+	if (ret)
+		goto out;
+	ret = parse_lan_names(input, &next);
+	if (ret || (legacy && next.count != 1)) {
+		ret = -EINVAL;
+		goto out;
+	}
+	write_seqlock_bh(&lan_lock);
+	lan_devices = next;
+	write_sequnlock_bh(&lan_lock);
+	for (i = 0; i < next.count; i++)
+		used += scnprintf(lan_names + used, sizeof(lan_names) - used,
+				  "%s%s", i ? "," : "", next.names[i]);
+out:
+	mutex_unlock(&lan_config_mutex);
+	return ret;
+}
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0))
 static int fwx_proc_record_whitelist_handler(struct ctl_table *table, int write,
@@ -85,6 +189,15 @@ static struct ctl_table fwx_table[] = {
 		.proc_handler	= proc_dointvec,
 	},
 	{
+		.procname	= "identity_debug",
+		.data		= &identity_debug,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= &flag_min,
+		.extra2		= &flag_max,
+	},
+	{
 		.procname	= "appfilter_enable",
 		.data		= &g_appfilter_enable,
 		.maxlen 	= sizeof(int),
@@ -113,11 +226,27 @@ static struct ctl_table fwx_table[] = {
 		.proc_handler	= proc_dointvec,
 	},
 	{
+		.procname	= "dns_filter",
+		.data		= &g_dns_filter,
+		.maxlen		= sizeof(g_dns_filter),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= &flag_min,
+		.extra2		= &flag_max,
+	},
+	{
 		.procname	= "lan_ifname",
-		.data		= g_lan_ifname,
-		.maxlen 	= 64,
-		.mode		= 0666,
-		.proc_handler = proc_dostring,
+		.data		= lan_devices.names[0],
+		.maxlen		= IFNAMSIZ,
+		.mode		= 0644,
+		.proc_handler	= lan_handler,
+	},
+	{
+		.procname	= "lan_ifname_list",
+		.data		= lan_names,
+		.maxlen		= sizeof(lan_names),
+		.mode		= 0644,
+		.proc_handler	= lan_handler,
 	},
 	{
 		.procname	= "record_enable",

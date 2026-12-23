@@ -5,6 +5,7 @@
 #ifndef __AF_CLIENT_H__
 #define __AF_CLIENT_H__
 #include "fwx.h"
+#include "fwx_client_identity.h"
 struct cJSON;
 
 extern rwlock_t af_client_lock;
@@ -84,6 +85,7 @@ typedef struct af_client_info
 	struct in6_addr ipv6;
 	unsigned long create_jiffies;
 	unsigned long update_jiffies;
+	struct client_identity identity;
 	flow_stat_t flow;
 	flow_stat_t last_flow;
 	flow_stat_t period_flow; 

@@ -7,6 +7,7 @@ BOOT_CODE_OK="2000"
 BOOT_CODE_KERNEL_MISMATCH="4001"
 BOOT_CODE_FW_MISMATCH="4002"
 BOOT_CODE_UNKNOWN="4003"
+BOOT_CODE_START_FAILED="4004"
 
 read_first_line() {
 	local file="$1"
@@ -58,6 +59,7 @@ current_fw="$fw_raw"
 
 for app_dir in "$APP_ROOT"/*; do
 	[ -d "$app_dir" ] || continue
+	[ ! -f "$app_dir/install_pending" ] || continue
 	app_name="$(basename "$app_dir")"
 
 	icon_src="$APP_CACHE_ROOT/$app_name/icon.png"
@@ -95,12 +97,17 @@ for app_dir in "$APP_ROOT"/*; do
 		fi
 	fi
 
-	write_boot_code "$app_dir" "$BOOT_CODE_OK"
-
 	init_sh="$app_dir/init.sh"
-	[ -f "$init_sh" ] || continue
-
-	$init_sh start
+	if [ ! -f "$init_sh" ]; then
+		rm -f "$app_dir/boot_data"
+		continue
+	fi
+	if "$init_sh" start; then
+		write_boot_code "$app_dir" "$BOOT_CODE_OK"
+	else
+		write_boot_code "$app_dir" "$BOOT_CODE_START_FAILED"
+		logger -t fwx_app_init "Failed to start $app_name"
+	fi
 done
 
 exit 0

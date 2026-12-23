@@ -24,6 +24,7 @@
 #include <linux/sysctl.h>
 #include <linux/mutex.h>
 #include "fwx_utils.h"
+#include "fwx_strings.h"
 
 #include "k_json.h"
 #include "fwx_log.h"
@@ -185,6 +186,55 @@ static const struct proc_ops af_client_fops = {
 #endif
 
 #define AF_CLIENT_PROC_STR "af_client"
+#define AF_CLIENT_IDENTITY_PROC_STR "af_client_identity"
+
+static int af_client_identity_seq_show(struct seq_file *s, void *v)
+{
+	af_client_info_t *client = v;
+	struct client_identity *identity;
+
+	if (v == SEQ_START_TOKEN) {
+		seq_puts(s, "mac\tbrand\tmodel\tos\tbrand_source\twindow_remaining\n");
+		return 0;
+	}
+	identity = &client->identity;
+	seq_printf(s, MAC_FMT "\t%s\t%s\t%s\t%s\t%u\n",
+		   MAC_ARRAY(client->mac), identity->brand ? identity->brand : "unknown",
+		   identity->model, identity->os ? identity->os : "unknown",
+		   client_identity_source_name(identity->brand_source),
+		   client_identity_window_remaining(client->create_jiffies));
+	return 0;
+}
+
+static const struct seq_operations af_client_identity_seq_ops = {
+	.start = af_client_seq_start,
+	.next = af_client_seq_next,
+	.stop = af_client_seq_stop,
+	.show = af_client_identity_seq_show,
+};
+
+static int af_client_identity_open(struct inode *inode, struct file *file)
+{
+	return seq_open_private(file, &af_client_identity_seq_ops,
+			       sizeof(struct af_client_iter_state));
+}
+
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(5, 5, 0)
+static const struct file_operations af_client_identity_fops = {
+	.owner = THIS_MODULE,
+	.open = af_client_identity_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = seq_release_private,
+};
+#else
+static const struct proc_ops af_client_identity_fops = {
+	.proc_open = af_client_identity_open,
+	.proc_read = seq_read,
+	.proc_lseek = seq_lseek,
+	.proc_release = seq_release_private,
+};
+#endif
 
 
 
@@ -211,7 +261,7 @@ static int af_visiting_seq_show(struct seq_file *s, void *v)
 		visiting_app = node->visiting.visiting_app;
 	}
 	if ( af_get_timestamp_sec()  - node->visiting.url_time < 120 ){
-		strncpy(visiting_url, node->visiting.visiting_url, sizeof(visiting_url));
+		fwx_strncpy(visiting_url, node->visiting.visiting_url, sizeof(visiting_url));
 	}
 	else{
 		strcpy(visiting_url, "none");
@@ -553,16 +603,29 @@ int init_af_client_procfs(void)
 	if (!pde)
 	{
 	  AF_ERROR("nf_client visiting info proc file created error\n");
-	  return -1;
+	  goto remove_client;
 	}
 	
 	pde = proc_create(AF_CLIENT_VISIT_LIST, 0440, net->proc_net, &af_client_visit_fops);
 	if (!pde)
 	{
 		AF_ERROR("nf_client visit list proc file created error\n");
-		return -1;
+		goto remove_visiting;
 	}
+    pde = proc_create(AF_CLIENT_IDENTITY_PROC_STR, 0440, net->proc_net, &af_client_identity_fops);
+    if (!pde) {
+        AF_ERROR("client identity proc file created error\n");
+        goto remove_visit_list;
+    }
     return 0;
+
+remove_visit_list:
+    remove_proc_entry(AF_CLIENT_VISIT_LIST, net->proc_net);
+remove_visiting:
+    remove_proc_entry(AF_VISIT_INFO, net->proc_net);
+remove_client:
+    remove_proc_entry(AF_CLIENT_PROC_STR, net->proc_net);
+    return -1;
 }
 
 void finit_af_client_procfs(void)
@@ -588,6 +651,7 @@ void finit_af_client_procfs(void)
     
 
     remove_proc_entry(AF_CLIENT_PROC_STR, net->proc_net);
+    remove_proc_entry(AF_CLIENT_IDENTITY_PROC_STR, net->proc_net);
     remove_proc_entry(AF_VISIT_INFO, net->proc_net);
     remove_proc_entry(AF_CLIENT_VISIT_LIST, net->proc_net);
     

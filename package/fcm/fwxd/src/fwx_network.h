@@ -23,6 +23,21 @@ char *get_interface_status_buf(char *ifname);
 char *cidr2str(int cidr);
 
 
+struct json_object *fwx_api_get_network_device_list(struct json_object *req_obj);
+struct json_object *fwx_api_get_network_device_info(struct json_object *req_obj);
+struct json_object *fwx_api_add_network_device(struct json_object *req_obj);
+struct json_object *fwx_api_mod_network_device(struct json_object *req_obj);
+struct json_object *fwx_api_del_network_device(struct json_object *req_obj);
+
+struct json_object *fwx_api_get_interface_list(struct json_object *req_obj);
+void interface_status_init(void);
+void interface_status_cleanup(void);
+struct json_object *fwx_api_get_interface_status(struct json_object *req_obj);
+struct json_object *fwx_api_get_interface_info(struct json_object *req_obj);
+struct json_object *fwx_api_add_interface(struct json_object *req_obj);
+struct json_object *fwx_api_mod_interface(struct json_object *req_obj);
+struct json_object *fwx_api_del_interface(struct json_object *req_obj);
+
 struct json_object *fwx_api_get_lan_list(struct json_object *req_obj);
 struct json_object *fwx_api_add_lan(struct json_object *req_obj);
 struct json_object *fwx_api_mod_lan(struct json_object *req_obj);

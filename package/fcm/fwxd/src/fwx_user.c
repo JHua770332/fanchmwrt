@@ -4,6 +4,8 @@
  * Copyright(c) 2026 destan19(TT) <www.fanchmwrt.com>  
 */
 #include <unistd.h>
+#include <stdio.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -26,6 +28,7 @@
 #include "fwx_config.h"
 #include "fwx.h"
 #include "fwx_user.h"
+#include "fwx_oui.h"
 #include "fwx_user_summary.h"
 #include "fwx_utils.h"
 
@@ -1778,6 +1781,7 @@ client_node_t *add_client_node(char *mac)
         return NULL;
     strncpy(node->mac, mac_norm, sizeof(node->mac) - 1);
     node->mac[sizeof(node->mac) - 1] = '\0';
+    node->oui_brand = lookup_oui_brand(node->mac);
     node->online = 0;
     node->online_time = now;
     node->offline_time = now;
@@ -2407,6 +2411,64 @@ void update_client_from_kernel(void)
     fclose(fp);
 }
 
+static void cache_identity_field(char *dest, size_t size, char *value, bool is_os)
+{
+    size_t len;
+
+    /* Only a provisional Linux result may be replaced, and only by Android. */
+    if (dest[0] && (!is_os || strcasecmp(dest, "linux")))
+        return;
+    value += strspn(value, " ");
+    len = strlen(value);
+    while (len && value[len - 1] == ' ')
+        value[--len] = '\0';
+    if (!len || len >= size || !strcasecmp(value, "unknown"))
+        return;
+    if (dest[0] && strcasecmp(value, "android"))
+        return;
+    memcpy(dest, value, len + 1);
+}
+
+static void update_client_identity(void)
+{
+    enum { ID_MAC, ID_BRAND, ID_MODEL, ID_OS, ID_SOURCE, ID_REMAINING, ID_COLUMNS };
+    FILE *fp = fopen("/proc/net/af_client_identity", "r");
+    char *line = NULL;
+    size_t capacity = 0;
+    ssize_t len;
+
+    if (!fp)
+        return;
+    while ((len = getline(&line, &capacity, fp)) > 0) {
+        char *fields[ID_COLUMNS], *cursor = line;
+        client_node_t *node;
+        int i;
+
+        if (line[len - 1] != '\n')
+            continue;
+        line[len - 1] = '\0';
+        /* An empty model must keep its column between brand and OS. */
+        for (i = 0; i < ID_COLUMNS && cursor; i++)
+            fields[i] = strsep(&cursor, "\t");
+        if (i != ID_COLUMNS || cursor || strlen(fields[ID_MAC]) != 17)
+            continue;
+
+        node = find_client_node_nocase(fields[ID_MAC]);
+        if (!node)
+            continue;
+        if (!node->brand[0]) {
+            cache_identity_field(node->brand, sizeof(node->brand), fields[ID_BRAND], false);
+            /* Older fwx modules reported Redmi as a separate brand. */
+            if (!strcasecmp(node->brand, "Redmi"))
+                memcpy(node->brand, "Xiaomi", sizeof("Xiaomi"));
+        }
+        cache_identity_field(node->os, sizeof(node->os), fields[ID_OS], true);
+        cache_identity_field(node->model, sizeof(node->model), fields[ID_MODEL], false);
+    }
+    free(line);
+    fclose(fp);
+}
+
 void update_client_online_status(void)
 {
     int now = get_timestamp();
@@ -2612,6 +2674,7 @@ void update_client_list(void)
     update_client_hostname();
     update_client_nickname();
     update_client_online_status();
+    update_client_identity();
     update_client_visiting_info();
 }
 

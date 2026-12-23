@@ -22,6 +22,7 @@
 #include <json-c/json.h>
 #include "fwx_utils.h"
 #include "fwx_mac_filter.h"
+#include "fwx_rule_users.h"
 
 
 #define MACFILTER_RULES_STATE_FILE "/tmp/macfilter_rules_state"
@@ -714,6 +715,7 @@ struct json_object *fwx_api_get_mac_filter_rules(struct json_object *req_obj) {
         time_mode = normalize_macfilter_time_mode(atoi(time_mode_str));
         json_object_object_add(rule_obj, "user_mac", json_object_new_string(user_mac_str));
         json_object_object_add(rule_obj, "user_name", json_object_new_string(user_name_str));
+        json_object_object_add(rule_obj, "mac_list", fwx_rule_users_load(uci_ctx, "macfilter", i));
         json_object_object_add(rule_obj, "enabled", json_object_new_int(atoi(enabled_str)));
 
         if (time_mode == MACFILTER_TIME_MODE_RANGE) {
@@ -817,8 +819,6 @@ struct json_object *fwx_api_add_mac_filter_rule(struct json_object *req_obj) {
     struct json_object *name_obj = json_object_object_get(req_obj, "name");
     struct json_object *mode_obj = json_object_object_get(req_obj, "mode");
     struct json_object *time_mode_obj = json_object_object_get(req_obj, "time_mode");
-    struct json_object *user_mac_obj = json_object_object_get(req_obj, "user_mac");
-    struct json_object *user_name_obj = json_object_object_get(req_obj, "user_name");
     struct json_object *enabled_obj = json_object_object_get(req_obj, "enabled");
     struct json_object *time_rules_obj = json_object_object_get(req_obj, "time_rules");
     struct json_object *time_list_obj = json_object_object_get(req_obj, "time_list");
@@ -867,6 +867,12 @@ struct json_object *fwx_api_add_mac_filter_rule(struct json_object *req_obj) {
     }
     
 
+    const char *users_error = fwx_rule_users_prepare(uci_ctx, "macfilter", -1, req_obj);
+    if (users_error) {
+        uci_free_context(uci_ctx);
+        return fwx_rule_users_error(users_error);
+    }
+
     int rule_id = (int)time(NULL);
     
 
@@ -891,15 +897,7 @@ struct json_object *fwx_api_add_mac_filter_rule(struct json_object *req_obj) {
     snprintf(time_mode_str, sizeof(time_mode_str), "%d", time_mode);
     fwx_uci_set_value(uci_ctx, buf, time_mode_str);
     
-    if (user_mac_obj) {
-        snprintf(buf, sizeof(buf), "macfilter.@rule[-1].user_mac");
-        fwx_uci_set_value(uci_ctx, buf, json_object_get_string(user_mac_obj));
-    }
-    
-    if (user_name_obj) {
-        snprintf(buf, sizeof(buf), "macfilter.@rule[-1].user_name");
-        fwx_uci_set_value(uci_ctx, buf, json_object_get_string(user_name_obj));
-    }
+
     
     snprintf(buf, sizeof(buf), "macfilter.@rule[-1].enabled");
     char enabled_str[16];
@@ -960,7 +958,11 @@ struct json_object *fwx_api_add_mac_filter_rule(struct json_object *req_obj) {
         fwx_uci_set_value(uci_ctx, buf, limit_str);
     }
     
-    fwx_uci_commit(uci_ctx, "macfilter");
+    if (fwx_rule_users_save(uci_ctx, "macfilter", -1, req_obj) < 0 ||
+        fwx_uci_commit(uci_ctx, "macfilter") != UCI_OK) {
+        uci_free_context(uci_ctx);
+        return fwx_rule_users_error("Failed to save access control users");
+    }
     uci_free_context(uci_ctx);
     
 
@@ -996,6 +998,12 @@ struct json_object *fwx_api_update_mac_filter_rule(struct json_object *req_obj) 
         return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
     }
     
+    const char *users_error = fwx_rule_users_prepare(uci_ctx, "macfilter", index, req_obj);
+    if (users_error) {
+        uci_free_context(uci_ctx);
+        return fwx_rule_users_error(users_error);
+    }
+
     char buf[256];
     
 
@@ -1039,17 +1047,7 @@ struct json_object *fwx_api_update_mac_filter_rule(struct json_object *req_obj) 
         fwx_uci_set_value(uci_ctx, buf, time_mode_str);
     }
     
-    struct json_object *user_mac_obj = json_object_object_get(req_obj, "user_mac");
-    if (user_mac_obj) {
-        snprintf(buf, sizeof(buf), "macfilter.@rule[%d].user_mac", index);
-        fwx_uci_set_value(uci_ctx, buf, json_object_get_string(user_mac_obj));
-    }
-    
-    struct json_object *user_name_obj = json_object_object_get(req_obj, "user_name");
-    if (user_name_obj) {
-        snprintf(buf, sizeof(buf), "macfilter.@rule[%d].user_name", index);
-        fwx_uci_set_value(uci_ctx, buf, json_object_get_string(user_name_obj));
-    }
+
     
     struct json_object *enabled_obj = json_object_object_get(req_obj, "enabled");
     if (enabled_obj) {
@@ -1136,7 +1134,11 @@ struct json_object *fwx_api_update_mac_filter_rule(struct json_object *req_obj) 
         }
     }
     
-    fwx_uci_commit(uci_ctx, "macfilter");
+    if (fwx_rule_users_save(uci_ctx, "macfilter", index, req_obj) < 0 ||
+        fwx_uci_commit(uci_ctx, "macfilter") != UCI_OK) {
+        uci_free_context(uci_ctx);
+        return fwx_rule_users_error("Failed to save access control users");
+    }
     uci_free_context(uci_ctx);
     
 

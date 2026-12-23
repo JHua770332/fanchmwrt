@@ -12,55 +12,7 @@
 #include <uci.h>
 #include "fwx.h"
 #include "fwx_wireless.h"
-
-#define MAX_WIRELESS_SECTION_NUM 64
-#define MAX_WIRELESS_NAME_LEN 64
-
-static int get_wireless_option_value(struct uci_context *ctx, const char *section_name, const char *option_name, char *out, size_t out_len)
-{
-    char uci_key[128] = {0};
-
-    if (!ctx || !section_name || !section_name[0] || !option_name || !out || out_len == 0) {
-        if (out && out_len) out[0] = '\0';
-        return -1;
-    }
-
-    snprintf(uci_key, sizeof(uci_key), "wireless.%s.%s", section_name, option_name);
-    if (fwx_uci_get_value(ctx, uci_key, out, (int)out_len) == 0) {
-        return 0;
-    }
-
-    out[0] = '\0';
-    return -1;
-}
-
-static int set_wireless_option_value(struct uci_context *ctx, const char *section_name, const char *option_name, const char *value)
-{
-    char uci_key[128] = {0};
-
-    if (!ctx || !section_name || !option_name || !value) {
-        return -1;
-    }
-
-    snprintf(uci_key, sizeof(uci_key), "wireless.%s.%s", section_name, option_name);
-    return fwx_uci_set_value(ctx, uci_key, (char *)value);
-}
-
-static int delete_wireless_option_value(struct uci_context *ctx, const char *section_name, const char *option_name)
-{
-    char uci_key[128] = {0};
-    char value[128] = {0};
-
-    if (!ctx || !section_name || !option_name) {
-        return -1;
-    }
-
-    snprintf(uci_key, sizeof(uci_key), "wireless.%s.%s", section_name, option_name);
-    if (fwx_uci_get_value(ctx, uci_key, value, sizeof(value)) != 0) {
-        return 0;
-    }
-    return fwx_uci_delete(ctx, uci_key);
-}
+#include "network_internal.h"
 
 static int valid_iwinfo_device_name(const char *device)
 {
@@ -151,103 +103,6 @@ static struct json_object *get_command_json(const char *cmd)
     return obj;
 }
 
-static int collect_wireless_sections(struct uci_context *ctx,
-                                     char radio_names[][MAX_WIRELESS_NAME_LEN], int *radio_num,
-                                     char iface_names[][MAX_WIRELESS_NAME_LEN], int *iface_num)
-{
-    struct uci_package *pkg = NULL;
-    struct uci_element *e = NULL;
-
-    if (!ctx || !radio_names || !radio_num || !iface_names || !iface_num) {
-        return -1;
-    }
-
-    *radio_num = 0;
-    *iface_num = 0;
-    if (uci_load(ctx, "wireless", &pkg) != UCI_OK) {
-        return -1;
-    }
-
-    uci_foreach_element(&pkg->sections, e) {
-        struct uci_section *s = uci_to_section(e);
-
-        if (strcmp(s->type, "wifi-device") == 0) {
-            if (*radio_num < MAX_WIRELESS_SECTION_NUM) {
-                snprintf(radio_names[*radio_num], MAX_WIRELESS_NAME_LEN, "%s", e->name);
-                (*radio_num)++;
-            }
-            continue;
-        }
-
-        if (strcmp(s->type, "wifi-iface") == 0) {
-            if (*iface_num < MAX_WIRELESS_SECTION_NUM) {
-                snprintf(iface_names[*iface_num], MAX_WIRELESS_NAME_LEN, "%s", e->name);
-                (*iface_num)++;
-            }
-        }
-    }
-
-    if (pkg) {
-        uci_unload(ctx, pkg);
-    }
-    return 0;
-}
-
-static int find_first_iface_by_radio(struct uci_context *ctx, const char *radio_name,
-                                     char iface_names[][MAX_WIRELESS_NAME_LEN], int iface_num,
-                                     char *out_iface, size_t out_iface_len)
-{
-    int i = 0;
-
-    if (!ctx || !radio_name || !iface_names || !out_iface || out_iface_len == 0) {
-        return -1;
-    }
-
-    for (i = 0; i < iface_num; i++) {
-        char device[64] = {0};
-        if (get_wireless_option_value(ctx, iface_names[i], "device", device, sizeof(device)) == 0 &&
-            strcmp(device, radio_name) == 0) {
-            snprintf(out_iface, out_iface_len, "%s", iface_names[i]);
-            return 0;
-        }
-    }
-
-    return -1;
-}
-
-static int is_iface_exists(char iface_names[][MAX_WIRELESS_NAME_LEN], int iface_num, const char *section_name)
-{
-    int i = 0;
-
-    if (!iface_names || !section_name) {
-        return 0;
-    }
-
-    for (i = 0; i < iface_num; i++) {
-        if (strcmp(iface_names[i], section_name) == 0) {
-            return 1;
-        }
-    }
-
-    return 0;
-}
-
-static int is_radio_exists(char radio_names[][MAX_WIRELESS_NAME_LEN], int radio_num, const char *section_name)
-{
-    int i = 0;
-
-    if (!radio_names || !section_name) {
-        return 0;
-    }
-
-    for (i = 0; i < radio_num; i++) {
-        if (strcmp(radio_names[i], section_name) == 0) {
-            return 1;
-        }
-    }
-
-    return 0;
-}
 
 static const char *format_band_label(const char *band, const char *hwmode, char *buf, size_t buf_len)
 {
@@ -563,13 +418,12 @@ static struct json_object *build_iwinfo_channel_list(const char *radio_name, con
     for (i = 0; i < json_object_array_length(results); i++) {
         struct json_object *item = json_object_array_get_idx(results, i);
         struct json_object *band_obj = NULL, *channel_obj = NULL, *mhz_obj = NULL;
-        struct json_object *restricted_obj = NULL, *flags_obj = NULL, *no_outdoor_obj = NULL;
+        struct json_object *restricted_obj = NULL, *no_ir_obj = NULL, *no_outdoor_obj = NULL;
         const char *band_key = NULL;
         char expected_band[8] = {0};
         char value[16] = {0};
         char label[48] = {0};
         int channel = 0, mhz = 0, restricted = 0, no_ir = 0, no_outdoor = 0;
-        int j = 0;
 
         if (!item || !json_object_is_type(item, json_type_object)) {
             continue;
@@ -590,16 +444,8 @@ static struct json_object *build_iwinfo_channel_list(const char *radio_name, con
         mhz = mhz_obj ? json_object_get_int(mhz_obj) : 0;
         json_object_object_get_ex(item, "restricted", &restricted_obj);
         restricted = restricted_obj ? json_object_get_boolean(restricted_obj) : 0;
-        json_object_object_get_ex(item, "flags", &flags_obj);
-        if (flags_obj && json_object_is_type(flags_obj, json_type_array)) {
-            for (j = 0; j < json_object_array_length(flags_obj); j++) {
-                const char *flag = json_object_get_string(json_object_array_get_idx(flags_obj, j));
-                if (flag && strcmp(flag, "no_ir") == 0) {
-                    no_ir = 1;
-                    break;
-                }
-            }
-        }
+        json_object_object_get_ex(item, "no_ir", &no_ir_obj);
+        no_ir = no_ir_obj ? json_object_get_boolean(no_ir_obj) : 0;
         json_object_object_get_ex(item, "no_outdoor", &no_outdoor_obj);
         no_outdoor = no_outdoor_obj ? json_object_get_boolean(no_outdoor_obj) : 0;
 
@@ -674,6 +520,7 @@ static struct json_object *build_iwinfo_htmode_list(const char *radio_name)
     if (!htmodes || !json_object_is_type(htmodes, json_type_array) || json_object_array_length(htmodes) == 0) {
         if (iwinfo) {
             json_object_put(iwinfo);
+            htmodes = NULL;
         }
         iwinfo = get_radio_info_iwinfo(radio_name);
         if (iwinfo) {
@@ -809,720 +656,584 @@ static int valid_wireless_bool_value(struct json_object *value)
     if (!value) return 1;
     if (json_object_is_type(value, json_type_boolean)) return 1;
     if (json_object_is_type(value, json_type_int)) {
-        return json_object_get_int(value) == 0 || json_object_get_int(value) == 1;
+        return json_object_get_int64(value) == 0 || json_object_get_int64(value) == 1;
     }
     if (json_object_is_type(value, json_type_string)) {
         const char *str = json_object_get_string(value);
-        return str && (!strcmp(str, "0") || !strcmp(str, "1"));
+        return str && json_object_get_string_len(value) == 1 && (*str == '0' || *str == '1');
     }
     return 0;
 }
 
-static int validate_ssid_item(struct uci_context *ctx, struct json_object *item,
-                              char iface_names[][MAX_WIRELESS_NAME_LEN], int iface_num, int features)
+
+static section *lookup(struct uci_package *pkg, const char *name, const char *type)
 {
-    struct json_object *value;
-    char iface[64] = {0}, radio[64] = {0}, first[64] = {0}, mode[16], wds[8];
-    char encryption[64], base[64], key[128], band[16];
-    const char *password;
-    const char *flags[] = { "hidden", "isolate", "disabled" };
-    size_t i;
-
-    if (!item || !json_object_is_type(item, json_type_object)) {
-        return -1;
-    }
-    value = json_object_object_get(item, "section");
-    if (value) {
-        if (!valid_wireless_text(value, 1, sizeof(iface) - 1)) return -1;
-        snprintf(iface, sizeof(iface), "%s", json_object_get_string(value));
-        if (!is_iface_exists(iface_names, iface_num, iface)) return -1;
-        get_wireless_option_value(ctx, iface, "device", radio, sizeof(radio));
-    }
-    value = json_object_object_get(item, "radio");
-    if (value) {
-        if (!valid_wireless_text(value, 1, sizeof(radio) - 1)) return -1;
-        if (radio[0] && strcmp(radio, json_object_get_string(value))) return -1;
-        snprintf(radio, sizeof(radio), "%s", json_object_get_string(value));
-    }
-    if (!radio[0] || find_first_iface_by_radio(ctx, radio, iface_names, iface_num, first, sizeof(first))) return -1;
-    if (iface[0] && strcmp(iface, first)) return -1;
-    get_wireless_option_value(ctx, first, "mode", mode, sizeof(mode));
-    get_wireless_option_value(ctx, first, "wds", wds, sizeof(wds));
-    if (strcmp(mode, "ap") || parse_hidden_value(wds)) return -1;
-    if (json_object_object_get(item, "mode") || json_object_object_get(item, "network")) return -1;
-    for (i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
-        value = json_object_object_get(item, flags[i]);
-        if (value && !valid_wireless_bool_value(value)) return -1;
-    }
-
-    value = json_object_object_get(item, "ssid");
-    if (value && !valid_wireless_text(value, 1, 32)) return -1;
-    get_wireless_option_value(ctx, first, "encryption", encryption, sizeof(encryption));
-    if (!encryption[0]) snprintf(encryption, sizeof(encryption), "none");
-    if (parse_wireless_encryption(encryption, base, sizeof(base))) return -1;
-    value = json_object_object_get(item, "encryption");
-    if (value) {
-        if (!valid_wireless_text(value, 1, sizeof(encryption) - 1)) return -1;
-        snprintf(encryption, sizeof(encryption), "%s", json_object_get_string(value));
-    }
-    if (parse_wireless_encryption(encryption, base, sizeof(base))) return -1;
-    if (!strncmp(base, "psk", 3) && !(features & 1)) return -1;
-    if (!strncmp(base, "sae", 3) && !(features & 2)) return -1;
-    if (!strcmp(base, "owe") && !(features & 4)) return -1;
-    get_wireless_option_value(ctx, radio, "band", band, sizeof(band));
-    if (!strcmp(band, "6g") && strcmp(base, "sae") && strcmp(base, "owe")) return -1;
-
-    value = json_object_object_get(item, "password");
-    if (value && !valid_wireless_text(value, 0, 64)) return -1;
-    if (!value && !is_open_encryption(base)) {
-        char previous[64] = {0};
-        get_wireless_option_value(ctx, first, "encryption", previous, sizeof(previous));
-        if (strcmp(previous, encryption)) return -1;
-    }
-    get_wireless_option_value(ctx, first, "key", key, sizeof(key));
-    password = value ? json_object_get_string(value) : key;
-    return valid_wireless_password(base, password) ? 0 : -1;
+    if (!name || !*name)
+        return NULL;
+    section *s = uci_lookup_section(pkg->ctx, pkg, name);
+    return s && eq(s->type, type) ? s : NULL;
 }
 
-static int valid_wireless_radio_item(struct json_object *item)
+static bool enabled_flag(section *s, const char *key)
 {
-    struct json_object *value = NULL;
-    const char *str = NULL;
-    size_t len = 0, i = 0;
-
-    value = json_object_object_get(item, "channel");
-    if (value) {
-        if (!json_object_is_type(value, json_type_string)) return -1;
-        str = json_object_get_string(value);
-        if (str && str[0] && strcmp(str, "auto")) {
-            for (i = 0; str[i]; i++) {
-                if (!isdigit((unsigned char)str[i])) return -1;
-            }
-            if (atoi(str) < 1 || atoi(str) > 233) return -1;
-        }
-    }
-
-    value = json_object_object_get(item, "country");
-    if (value) {
-        if (!json_object_is_type(value, json_type_string)) return -1;
-        str = json_object_get_string(value);
-        len = str ? strlen(str) : 0;
-        if (len && strcmp(str, "00") && !(len == 2 && isalpha((unsigned char)str[0]) && isalpha((unsigned char)str[1]))) return -1;
-    }
-
-    value = json_object_object_get(item, "htmode");
-    if (value) {
-        if (!json_object_is_type(value, json_type_string)) return -1;
-        str = json_object_get_string(value);
-        len = str ? strlen(str) : 0;
-        if (len) {
-            if (len >= 16) return -1;
-            if (strcmp(str, "NOHT") && strncmp(str, "HT", 2) && strncmp(str, "VHT", 3) &&
-                strncmp(str, "HE", 2) && strncmp(str, "EHT", 3)) return -1;
-            for (i = 0; i < len; i++) {
-                if (!isalnum((unsigned char)str[i]) && str[i] != '+' && str[i] != '-') return -1;
-            }
-        }
-    }
-
-    value = json_object_object_get(item, "hwmode");
-    if (value) {
-        if (!json_object_is_type(value, json_type_string)) return -1;
-        str = json_object_get_string(value);
-        if (str && str[0] && strcmp(str, "legacy") && strcmp(str, "n") &&
-            strcmp(str, "ac") && strcmp(str, "ax") && strcmp(str, "be")) return -1;
-    }
-
-    value = json_object_object_get(item, "disabled");
-    if (value && !valid_wireless_bool_value(value)) return -1;
-
-    return 0;
+    return s && parse_hidden_value(opt(s, key));
 }
 
-static int validate_ssid_list(struct uci_context *ctx, struct json_object *list,
-                              char radio_names[][MAX_WIRELESS_NAME_LEN], int radio_num,
-                              char iface_names[][MAX_WIRELESS_NAME_LEN], int iface_num, int features)
+static void put_bool(json *row, const char *key, bool value)
 {
-    size_t i, count;
-    if (json_object_is_type(list, json_type_array)) {
-        count = json_object_array_length(list);
-        if (!count || count > MAX_WIRELESS_SECTION_NUM) return -1;
-        for (i = 0; i < count; i++) {
-            struct json_object *item = json_object_array_get_idx(list, i);
-            struct json_object *radio_obj = NULL;
-            if (!item || !json_object_is_type(item, json_type_object)) return -1;
-            radio_obj = json_object_object_get(item, "radio");
-            if (radio_obj && (!valid_wireless_text(radio_obj, 1, MAX_WIRELESS_NAME_LEN - 1) ||
-                !is_radio_exists(radio_names, radio_num, json_object_get_string(radio_obj)))) return -1;
-            if (validate_ssid_item(ctx, item, iface_names, iface_num, features)) return -1;
-        }
-    } else {
-        count = json_object_object_length(list);
-        if (!count || count > MAX_WIRELESS_SECTION_NUM) return -1;
-        json_object_object_foreach(list, name, item) {
-            (void)name;
-            struct json_object *radio_obj = NULL;
-            if (!item || !json_object_is_type(item, json_type_object)) return -1;
-            radio_obj = json_object_object_get(item, "radio");
-            if (radio_obj && (!valid_wireless_text(radio_obj, 1, MAX_WIRELESS_NAME_LEN - 1) ||
-                !is_radio_exists(radio_names, radio_num, json_object_get_string(radio_obj)))) return -1;
-            if (validate_ssid_item(ctx, item, iface_names, iface_num, features)) return -1;
-        }
-    }
-    return 0;
+    json_object_object_add(row, key, json_object_new_boolean(value));
 }
 
-static int validate_radio_list(struct json_object *list,
-                               char radio_names[][MAX_WIRELESS_NAME_LEN], int radio_num)
+static bool supports_security(section *radio, const char *base, int features)
 {
-    size_t i = 0, count = 0;
-
-    if (json_object_is_type(list, json_type_array)) {
-        count = json_object_array_length(list);
-        if (!count || count > MAX_WIRELESS_SECTION_NUM) return -1;
-        for (i = 0; i < count; i++) {
-            struct json_object *item = json_object_array_get_idx(list, i);
-            struct json_object *radio_obj = NULL;
-            if (!item || !json_object_is_type(item, json_type_object)) return -1;
-            radio_obj = json_object_object_get(item, "radio");
-            if (!radio_obj || !valid_wireless_text(radio_obj, 1, MAX_WIRELESS_NAME_LEN - 1) ||
-                !is_radio_exists(radio_names, radio_num, json_object_get_string(radio_obj))) return -1;
-            if (valid_wireless_radio_item(item)) return -1;
-        }
-        return 0;
-    }
-
-    count = json_object_object_length(list);
-    if (!count || count > MAX_WIRELESS_SECTION_NUM) return -1;
-    json_object_object_foreach(list, name, item) {
-        struct json_object *radio_obj = NULL;
-        (void)name;
-        if (!item || !json_object_is_type(item, json_type_object)) return -1;
-        radio_obj = json_object_object_get(item, "radio");
-        if (!radio_obj || !valid_wireless_text(radio_obj, 1, MAX_WIRELESS_NAME_LEN - 1) ||
-            !is_radio_exists(radio_names, radio_num, json_object_get_string(radio_obj))) return -1;
-        if (valid_wireless_radio_item(item)) return -1;
-    }
-
-    return 0;
+    if (!radio)
+        return false;
+    if (eq(opt(radio, "band"), "6g") && !eq(base, "sae") && !eq(base, "owe"))
+        return false;
+    if (eq(base, "none")) return true;
+    if (eq(base, "owe")) return features & 4;
+    if (!strncmp(base, "sae", 3)) return features & 2;
+    return !strncmp(base, "psk", 3) && (features & 1);
 }
 
-static int apply_radio_item(struct uci_context *ctx, struct json_object *item,
-                            char iface_names[][MAX_WIRELESS_NAME_LEN], int iface_num)
+static const char *encryption_of(section *s)
 {
-    struct json_object *radio_obj = NULL, *channel_obj = NULL, *country_obj = NULL, *htmode_obj = NULL, *disabled_obj = NULL;
-    const char *radio_name = NULL;
-    char iface_name[MAX_WIRELESS_NAME_LEN] = {0};
-    int has_change = 0;
-
-    if (!ctx || !item || json_object_get_type(item) != json_type_object) {
-        return 0;
-    }
-
-    json_object_object_get_ex(item, "radio", &radio_obj);
-    json_object_object_get_ex(item, "channel", &channel_obj);
-    json_object_object_get_ex(item, "country", &country_obj);
-    json_object_object_get_ex(item, "htmode", &htmode_obj);
-    json_object_object_get_ex(item, "disabled", &disabled_obj);
-    radio_name = radio_obj ? json_object_get_string(radio_obj) : NULL;
-    if (!radio_name || !radio_name[0]) {
-        return 0;
-    }
-
-    if (channel_obj) {
-        const char *channel = json_object_get_string(channel_obj);
-        if (set_wireless_option_value(ctx, radio_name, "channel", channel && channel[0] ? channel : "auto") == 0) has_change = 1;
-        else return -1;
-    }
-    if (country_obj) {
-        const char *country = json_object_get_string(country_obj);
-        if (country && country[0]) {
-            if (set_wireless_option_value(ctx, radio_name, "country", country) == 0) has_change = 1;
-            else return -1;
-        } else if (delete_wireless_option_value(ctx, radio_name, "country") == 0) {
-            has_change = 1;
-        } else {
-            return -1;
-        }
-    }
-    if (htmode_obj) {
-        const char *htmode = json_object_get_string(htmode_obj);
-        if (htmode && htmode[0]) {
-            if (set_wireless_option_value(ctx, radio_name, "htmode", htmode) == 0) has_change = 1;
-            else return -1;
-        } else if (delete_wireless_option_value(ctx, radio_name, "htmode") == 0) {
-            has_change = 1;
-        } else {
-            return -1;
-        }
-    }
-    if (disabled_obj) {
-        int disabled = json_to_bool(disabled_obj, 0);
-        char disabled_str[4] = {0};
-        snprintf(disabled_str, sizeof(disabled_str), "%d", disabled ? 1 : 0);
-        if (set_wireless_option_value(ctx, radio_name, "disabled", disabled_str) == 0) has_change = 1;
-        else return -1;
-        if (find_first_iface_by_radio(ctx, radio_name, iface_names, iface_num, iface_name, sizeof(iface_name)) == 0) {
-            if (set_wireless_option_value(ctx, iface_name, "disabled", disabled_str) == 0) has_change = 1;
-            else return -1;
-        }
-    }
-
-    return has_change;
+    const char *value = opt(s, "encryption");
+    return *value ? value : "none";
 }
 
-static int apply_ssid_item(struct uci_context *ctx, struct json_object *item,
-                           char iface_names[][MAX_WIRELESS_NAME_LEN], int iface_num)
+static bool editable_ap(section *s, section *radio, int features)
 {
-    struct json_object *radio_obj = NULL;
-    struct json_object *section_obj = NULL;
-    struct json_object *ssid_obj = NULL;
-    struct json_object *password_obj = NULL;
-    struct json_object *encryption_obj = NULL;
-    struct json_object *hidden_obj = NULL;
-    struct json_object *isolate_obj = NULL;
-    struct json_object *disabled_obj = NULL;
-    const char *radio_name = NULL;
-    const char *section_name = NULL;
-    const char *password = NULL;
-    char encryption[64] = {0};
-    char iface_name[MAX_WIRELESS_NAME_LEN] = {0};
-    char radio_name_buf[MAX_WIRELESS_NAME_LEN] = {0};
-    int has_password = 0;
-    int has_encryption = 0;
-    int has_change = 0;
-    int hidden = 0;
-    int isolate = 0;
-    int disabled = 0;
-    char hidden_str[4] = {0};
-    char isolate_str[4] = {0};
-    char disabled_str[4] = {0};
-
-    if (!ctx || !item || json_object_get_type(item) != json_type_object) {
-        return 0;
-    }
-
-    json_object_object_get_ex(item, "radio", &radio_obj);
-    json_object_object_get_ex(item, "section", &section_obj);
-    json_object_object_get_ex(item, "ssid", &ssid_obj);
-    has_password = json_object_object_get_ex(item, "password", &password_obj);
-    has_encryption = json_object_object_get_ex(item, "encryption", &encryption_obj);
-    json_object_object_get_ex(item, "hidden", &hidden_obj);
-    json_object_object_get_ex(item, "isolate", &isolate_obj);
-    json_object_object_get_ex(item, "disabled", &disabled_obj);
-
-    radio_name = radio_obj ? json_object_get_string(radio_obj) : NULL;
-    section_name = section_obj ? json_object_get_string(section_obj) : NULL;
-
-    if (section_name && section_name[0] != '\0' && is_iface_exists(iface_names, iface_num, section_name)) {
-        snprintf(iface_name, sizeof(iface_name), "%s", section_name);
-    }
-
-    if (iface_name[0] == '\0' && radio_name && radio_name[0] != '\0') {
-        find_first_iface_by_radio(ctx, radio_name, iface_names, iface_num, iface_name, sizeof(iface_name));
-    }
-
-    if (iface_name[0] == '\0') {
-        LOG_WARN("set_wireless_interface_info skip item, iface not found, radio=%s section=%s\n",
-                 radio_name ? radio_name : "", section_name ? section_name : "");
-        return 0;
-    }
-    if ((!radio_name || !radio_name[0]) &&
-        get_wireless_option_value(ctx, iface_name, "device", radio_name_buf, sizeof(radio_name_buf)) == 0) {
-        radio_name = radio_name_buf;
-    }
-    if (ssid_obj) {
-        const char *ssid = json_object_get_string(ssid_obj);
-        if (set_wireless_option_value(ctx, iface_name, "ssid", ssid ? ssid : "") == 0) {
-            has_change = 1;
-        } else {
-            return -1;
-        }
-    }
-
-    if (has_encryption) {
-        const char *enc_value = json_object_get_string(encryption_obj);
-        char previous[64] = {0};
-        get_wireless_option_value(ctx, iface_name, "encryption", previous, sizeof(previous));
-        if (!enc_value || enc_value[0] == '\0') {
-            enc_value = "none";
-        }
-        snprintf(encryption, sizeof(encryption), "%s", enc_value);
-        if (strcmp(previous, encryption) && delete_wireless_option_value(ctx, iface_name, "ieee80211w") != 0) {
-            return -1;
-        }
-        if (set_wireless_option_value(ctx, iface_name, "encryption", encryption) == 0) {
-            has_change = 1;
-        } else {
-            return -1;
-        }
-    } else {
-        if (get_wireless_option_value(ctx, iface_name, "encryption", encryption, sizeof(encryption)) != 0 ||
-            encryption[0] == '\0') {
-            snprintf(encryption, sizeof(encryption), "none");
-        }
-    }
-
-    if (hidden_obj) {
-        hidden = json_to_bool(hidden_obj, 0);
-        snprintf(hidden_str, sizeof(hidden_str), "%d", hidden ? 1 : 0);
-        if (set_wireless_option_value(ctx, iface_name, "hidden", hidden_str) == 0) {
-            has_change = 1;
-        } else {
-            return -1;
-        }
-    }
-    if (isolate_obj) {
-        isolate = json_to_bool(isolate_obj, 0);
-        snprintf(isolate_str, sizeof(isolate_str), "%d", isolate ? 1 : 0);
-        if (set_wireless_option_value(ctx, iface_name, "isolate", isolate_str) == 0) {
-            has_change = 1;
-        } else {
-            return -1;
-        }
-    }
-    if (disabled_obj) {
-        disabled = json_to_bool(disabled_obj, 0);
-        snprintf(disabled_str, sizeof(disabled_str), "%d", disabled ? 1 : 0);
-        if (set_wireless_option_value(ctx, iface_name, "disabled", disabled_str) == 0) {
-            has_change = 1;
-        } else {
-            return -1;
-        }
-        if (radio_name && radio_name[0]) {
-            if (set_wireless_option_value(ctx, radio_name, "disabled", disabled_str) == 0) {
-                has_change = 1;
-            } else {
-                return -1;
-            }
-        }
-    }
-
-    if (is_open_encryption(encryption)) {
-        int del_key = delete_wireless_option_value(ctx, iface_name, "key");
-        int del_key1 = delete_wireless_option_value(ctx, iface_name, "key1");
-        if (del_key != 0 || del_key1 != 0) return -1;
-        has_change = 1;
-    } else if (has_password) {
-        password = json_object_get_string(password_obj);
-        if (password && password[0] != '\0') {
-            if (set_wireless_option_value(ctx, iface_name, "key", password) == 0) {
-                has_change = 1;
-            } else {
-                return -1;
-            }
-        } else {
-            if (delete_wireless_option_value(ctx, iface_name, "key") == 0) {
-                has_change = 1;
-            } else {
-                return -1;
-            }
-        }
-    }
-
-    return has_change;
+    char base[64];
+    return eq(opt(s, "mode"), "ap") && !enabled_flag(s, "wds") &&
+           !parse_wireless_encryption(encryption_of(s), base, sizeof(base)) &&
+           supports_security(radio, base, features);
 }
 
-struct json_object *fwx_api_get_wireless_interface_info(struct json_object *req_obj)
+static void radio_summary(json *row, section *radio, int features)
 {
-    struct uci_context *ctx = NULL;
-    struct json_object *data_obj = NULL;
-    struct json_object *ssid_list_obj = NULL;
-    char radio_names[MAX_WIRELESS_SECTION_NUM][MAX_WIRELESS_NAME_LEN] = {{0}};
-    char iface_names[MAX_WIRELESS_SECTION_NUM][MAX_WIRELESS_NAME_LEN] = {{0}};
-    int radio_num = 0;
-    int iface_num = 0;
-    int i = 0;
+    static const char *const modes[] = {
+        "psk2", "sae-mixed", "sae", "owe", "none", "psk", "psk-mixed", NULL
+    };
+    char label[24];
+    put_text(row, "radio", radio->e.name);
+    put_text(row, "band", format_band_label(opt(radio, "band"), opt(radio, "hwmode"), label, sizeof(label)));
+    put_bool(row, "disabled", enabled_flag(radio, "disabled"));
+    json *choices = array_field(row, "encryptions");
+    for (int i = 0; modes[i]; i++)
+        if (supports_security(radio, modes[i], features))
+            append(choices, modes[i]);
+}
 
-    (void)req_obj;
+static void radio_details(json *row, section *s)
+{
+    const char *name = s->e.name, *channel = opt(s, "channel"), *htmode = opt(s, "htmode");
+    char family[24];
+    put_text(row, "channel", *channel ? channel : "auto");
+    put_text(row, "country", opt(s, "country"));
+    put_text(row, "htmode", htmode);
+    put_text(row, "hwmode", get_current_radio_hwmode(name, htmode, opt(s, "hwmode"), family, sizeof(family)));
+    json_object_object_add(row, "channel_list", build_iwinfo_channel_list(name, opt(s, "band")));
+    json_object_object_add(row, "country_list", build_iwinfo_country_list(name));
+    json_object_object_add(row, "htmode_list", build_iwinfo_htmode_list(name));
+    json_object_object_add(row, "hwmode_list", build_iwinfo_string_array(name, "hwmodes"));
+    put_bool(row, "acs_supported", wireless_acs_supported());
+}
 
-    data_obj = json_object_new_object();
-    ssid_list_obj = json_object_new_array();
-    if (!data_obj || !ssid_list_obj) {
-        if (ssid_list_obj) {
-            json_object_put(ssid_list_obj);
+static void interface_details(json *row, section *s, int features)
+{
+    const char *name = opt(s, "device");
+    section *radio = lookup(s->package, name, "wifi-device");
+    put_text(row, "section", s->e.name);
+    put_text(row, "radio", name);
+    put_text(row, "ssid", opt(s, "ssid"));
+    put_text(row, "mode", opt(s, "mode"));
+    put_text(row, "encryption", encryption_of(s));
+    put_bool(row, "has_password", !is_open_encryption(encryption_of(s)) && *opt(s, "key") != 0);
+    put_bool(row, "read_only", !editable_ap(s, radio, features));
+    put_bool(row, "wds", enabled_flag(s, "wds"));
+    put_bool(row, "disabled", enabled_flag(s, "disabled"));
+    put_bool(row, "radio_disabled", enabled_flag(radio, "disabled"));
+    put_bool(row, "isolate", enabled_flag(s, "isolate"));
+    put_bool(row, "hidden", enabled_flag(s, "hidden"));
+    json_object_object_add(row, "networks", values(s, "network"));
+}
+
+enum wifi_action {
+    WIFI_LIST, WIFI_INFO, WIFI_ADD, WIFI_MOD, WIFI_DEL, RADIO_LIST, RADIO_MOD,
+    WIFI_ACL_LIST, WIFI_ACL_ADD, WIFI_ACL_MOD, WIFI_ACL_DEL
+};
+
+static bool acl_active(const char *mode)
+{
+    return eq(mode, "allow") || eq(mode, "deny");
+}
+
+static bool editable_acl(section *s, int features)
+{
+    const char *mode = opt(s, "macfilter");
+    section *radio = lookup(s->package, opt(s, "device"), "wifi-device");
+    return editable_ap(s, radio, features) && !*opt(s, "macfile") &&
+           (!*mode || eq(mode, "disable") || acl_active(mode));
+}
+
+static void acl_details(json *row, section *s, int features)
+{
+    put_text(row, "section", s->e.name);
+    put_text(row, "radio", opt(s, "device"));
+    put_text(row, "ssid", opt(s, "ssid"));
+    put_text(row, "macfilter", opt(s, "macfilter"));
+    json_object_object_add(row, "maclist", values(s, "maclist"));
+    put_bool(row, "read_only", !editable_acl(s, features));
+}
+
+static const char *read_wireless(struct interface_config *cfg, enum wifi_action action,
+                                 json *req, json *data, int features)
+{
+    struct uci_package *pkg = cfg->pkg[WIRELESS];
+    struct uci_element *e;
+    if (action == WIFI_INFO) {
+        section *s = lookup(pkg, strval(req, "section"), "wifi-iface");
+        if (!s) return "not_found";
+        interface_details(data, s, features);
+        return NULL;
+    }
+
+    json *radios = array_field(data, "radios");
+    json *interfaces = action == RADIO_LIST ? NULL : array_field(data, "interfaces");
+    uci_foreach_element(&pkg->sections, e) {
+        section *s = uci_to_section(e);
+        if (eq(s->type, "wifi-device")) {
+            json *row = json_object_new_object();
+            radio_summary(row, s, features);
+            if (action == RADIO_LIST) radio_details(row, s);
+            json_object_array_add(radios, row);
+        } else if (interfaces && eq(s->type, "wifi-iface")) {
+            if (action == WIFI_ACL_LIST && !eq(opt(s, "mode"), "ap")) continue;
+            json *row = json_object_new_object();
+            if (action == WIFI_ACL_LIST)
+                acl_details(row, s, features);
+            else
+                interface_details(row, s, features);
+            json_object_array_add(interfaces, row);
         }
-        if (data_obj) {
-            json_object_put(data_obj);
+    }
+    if (action == WIFI_LIST) {
+        json *networks = array_field(data, "networks");
+        if (!cfg->pkg[NETWORK]) return "load_failed";
+        uci_foreach_element(&cfg->pkg[NETWORK]->sections, e) {
+            if (visible(uci_to_section(e)))
+                append(networks, e->name);
         }
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
     }
+    return NULL;
+}
 
-    ctx = uci_alloc_context();
-    if (!ctx) {
-        json_object_put(ssid_list_obj);
-        json_object_put(data_obj);
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
-
-    if (collect_wireless_sections(ctx, radio_names, &radio_num, iface_names, &iface_num) != 0) {
-        uci_free_context(ctx);
-        json_object_put(ssid_list_obj);
-        json_object_put(data_obj);
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
-
-    for (i = 0; i < radio_num; i++) {
-        struct json_object *ssid_obj = NULL;
-        char iface_name[MAX_WIRELESS_NAME_LEN] = {0};
-        char ssid[128] = {0};
-        char key[128] = {0};
-        char encryption[64] = {0};
-        char hidden[16] = {0};
-        char isolate[16] = {0};
-        char band[16] = {0};
-        char hwmode[32] = {0};
-        char band_label[16] = {0};
-        char mode[16] = {0}, wds[8] = {0}, disabled[8] = {0}, radio_disabled[8] = {0};
-        char base[64] = {0};
-
-        find_first_iface_by_radio(ctx, radio_names[i], iface_names, iface_num, iface_name, sizeof(iface_name));
-
-        get_wireless_option_value(ctx, iface_name, "ssid", ssid, sizeof(ssid));
-        get_wireless_option_value(ctx, iface_name, "encryption", encryption, sizeof(encryption));
-        get_wireless_option_value(ctx, iface_name, "key", key, sizeof(key));
-        get_wireless_option_value(ctx, iface_name, "hidden", hidden, sizeof(hidden));
-        get_wireless_option_value(ctx, iface_name, "isolate", isolate, sizeof(isolate));
-        get_wireless_option_value(ctx, radio_names[i], "band", band, sizeof(band));
-        get_wireless_option_value(ctx, radio_names[i], "hwmode", hwmode, sizeof(hwmode));
-        get_wireless_option_value(ctx, iface_name, "mode", mode, sizeof(mode));
-        get_wireless_option_value(ctx, iface_name, "wds", wds, sizeof(wds));
-        get_wireless_option_value(ctx, iface_name, "disabled", disabled, sizeof(disabled));
-        get_wireless_option_value(ctx, radio_names[i], "disabled", radio_disabled, sizeof(radio_disabled));
-
-        ssid_obj = json_object_new_object();
-        if (!ssid_obj) {
+static bool input_allowed(json *req, const char *const *keys)
+{
+    if (!json_object_is_type(req, json_type_object))
+        return false;
+    json_object_object_foreach(req, key, value) {
+        if (!value) return false;
+        if (eq(key, "no_forward") || eq(key, "request_id"))
             continue;
-        }
-
-        json_object_object_add(ssid_obj, "radio", json_object_new_string(radio_names[i]));
-        json_object_object_add(ssid_obj, "section", json_object_new_string(iface_name));
-        json_object_object_add(ssid_obj, "band", json_object_new_string(format_band_label(band, hwmode, band_label, sizeof(band_label))));
-        json_object_object_add(ssid_obj, "ssid", json_object_new_string(ssid));
-        json_object_object_add(ssid_obj, "password", json_object_new_string(key));
-        json_object_object_add(ssid_obj, "encryption", json_object_new_string(encryption[0] ? encryption : "none"));
-        json_object_object_add(ssid_obj, "hidden", json_object_new_int(parse_hidden_value(hidden)));
-        json_object_object_add(ssid_obj, "isolate", json_object_new_int(parse_hidden_value(isolate)));
-        json_object_object_add(ssid_obj, "mode", json_object_new_string(mode));
-        json_object_object_add(ssid_obj, "wds", json_object_new_int(parse_hidden_value(wds)));
-        json_object_object_add(ssid_obj, "disabled", json_object_new_int(parse_hidden_value(disabled) || parse_hidden_value(radio_disabled)));
-        json_object_object_add(ssid_obj, "read_only", json_object_new_boolean(!iface_name[0] || strcmp(mode, "ap") ||
-            parse_hidden_value(wds) || parse_wireless_encryption(encryption[0] ? encryption : "none", base, sizeof(base))));
-        json_object_array_add(ssid_list_obj, ssid_obj);
+        int i = 0;
+        while (keys[i] && !eq(keys[i], key)) i++;
+        if (!keys[i]) return false;
     }
-
-    json_object_object_add(data_obj, "ssid_list", ssid_list_obj);
-    json_object_object_add(data_obj, "security_features", json_object_new_int(wireless_security_features()));
-    uci_free_context(ctx);
-
-    return fwx_gen_api_response_data(API_CODE_SUCCESS, data_obj);
+    return true;
 }
 
-struct json_object *fwx_api_get_wireless_radio_info(struct json_object *req_obj)
+static const char *check_network(struct interface_config *cfg, section *s, json *req)
 {
-    struct uci_context *ctx = NULL;
-    struct json_object *data_obj = NULL;
-    struct json_object *radio_list_obj = NULL;
-    char radio_names[MAX_WIRELESS_SECTION_NUM][MAX_WIRELESS_NAME_LEN] = {{0}};
-    char iface_names[MAX_WIRELESS_SECTION_NUM][MAX_WIRELESS_NAME_LEN] = {{0}};
-    int radio_num = 0, iface_num = 0, i = 0;
-
-    (void)req_obj;
-
-    data_obj = json_object_new_object();
-    radio_list_obj = json_object_new_array();
-    if (!data_obj || !radio_list_obj) {
-        if (radio_list_obj) json_object_put(radio_list_obj);
-        if (data_obj) json_object_put(data_obj);
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
+    if (s && !field(req, "network"))
+        return NULL;
+    if (!valid_wireless_text(field(req, "network"), 1, 255))
+        return "bad_network";
+    const char *name = strval(req, "network");
+    if (s) {
+        json *old = values(s, "network");
+        bool multiple = count(old) > 1;
+        json_object_put(old);
+        if (multiple) return "network_locked";
     }
-
-    ctx = uci_alloc_context();
-    if (!ctx) {
-        json_object_put(radio_list_obj);
-        json_object_put(data_obj);
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
-    if (collect_wireless_sections(ctx, radio_names, &radio_num, iface_names, &iface_num) != 0) {
-        uci_free_context(ctx);
-        json_object_put(radio_list_obj);
-        json_object_put(data_obj);
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
-
-    for (i = 0; i < radio_num; i++) {
-        struct json_object *radio_obj = json_object_new_object();
-        char iface_name[MAX_WIRELESS_NAME_LEN] = {0};
-        char band[16] = {0}, hwmode[32] = {0}, channel[16] = {0};
-        char country[8] = {0}, htmode[16] = {0}, disabled[8] = {0}, iface_disabled[8] = {0};
-        char band_label[16] = {0}, current_hwmode[16] = {0};
-
-        if (!radio_obj) continue;
-        get_wireless_option_value(ctx, radio_names[i], "band", band, sizeof(band));
-        get_wireless_option_value(ctx, radio_names[i], "hwmode", hwmode, sizeof(hwmode));
-        get_wireless_option_value(ctx, radio_names[i], "channel", channel, sizeof(channel));
-        get_wireless_option_value(ctx, radio_names[i], "country", country, sizeof(country));
-        get_wireless_option_value(ctx, radio_names[i], "htmode", htmode, sizeof(htmode));
-        get_wireless_option_value(ctx, radio_names[i], "disabled", disabled, sizeof(disabled));
-        if (find_first_iface_by_radio(ctx, radio_names[i], iface_names, iface_num, iface_name, sizeof(iface_name)) == 0) {
-            get_wireless_option_value(ctx, iface_name, "disabled", iface_disabled, sizeof(iface_disabled));
-        }
-
-        json_object_object_add(radio_obj, "radio", json_object_new_string(radio_names[i]));
-        json_object_object_add(radio_obj, "band", json_object_new_string(format_band_label(band, hwmode, band_label, sizeof(band_label))));
-        json_object_object_add(radio_obj, "channel", json_object_new_string(channel[0] ? channel : "auto"));
-        json_object_object_add(radio_obj, "country", json_object_new_string(country));
-        json_object_object_add(radio_obj, "htmode", json_object_new_string(htmode));
-        json_object_object_add(radio_obj, "hwmode", json_object_new_string(get_current_radio_hwmode(radio_names[i], htmode, hwmode, current_hwmode, sizeof(current_hwmode))));
-        json_object_object_add(radio_obj, "disabled", json_object_new_int(parse_hidden_value(disabled) || parse_hidden_value(iface_disabled)));
-        json_object_object_add(radio_obj, "channel_list", build_iwinfo_channel_list(radio_names[i], band));
-        json_object_object_add(radio_obj, "country_list", build_iwinfo_country_list(radio_names[i]));
-        json_object_object_add(radio_obj, "htmode_list", build_iwinfo_htmode_list(radio_names[i]));
-        json_object_object_add(radio_obj, "hwmode_list", build_iwinfo_string_array(radio_names[i], "hwmodes"));
-        json_object_object_add(radio_obj, "acs_supported", json_object_new_boolean(wireless_acs_supported()));
-        json_object_array_add(radio_list_obj, radio_obj);
-    }
-
-    json_object_object_add(data_obj, "radio_list", radio_list_obj);
-    uci_free_context(ctx);
-    return fwx_gen_api_response_data(API_CODE_SUCCESS, data_obj);
+    section *network = lookup(cfg->pkg[NETWORK], name, "interface");
+    return network && visible(network) ? NULL : "bad_network";
 }
 
-struct json_object *fwx_api_set_wireless_radio_info(struct json_object *req_obj)
+static const char *check_ap(section *s, section *radio, json *req, int features)
 {
-    struct uci_context *ctx = NULL;
-    struct json_object *radio_list_obj = NULL;
-    enum json_type radio_list_type;
-    char radio_names[MAX_WIRELESS_SECTION_NUM][MAX_WIRELESS_NAME_LEN] = {{0}};
-    char iface_names[MAX_WIRELESS_SECTION_NUM][MAX_WIRELESS_NAME_LEN] = {{0}};
-    int radio_num = 0, iface_num = 0, i = 0, list_len = 0, has_change = 0;
-
-    if (!req_obj) return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    radio_list_obj = json_object_object_get(req_obj, "radio_list");
-    if (!radio_list_obj) return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    radio_list_type = json_object_get_type(radio_list_obj);
-    if (radio_list_type != json_type_array && radio_list_type != json_type_object) {
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
+    char base[64];
+    if (!radio) return "bad_radio";
+    if ((!s || field(req, "ssid")) && !valid_wireless_text(field(req, "ssid"), 1, 32))
+        return "bad_ssid";
+    if (!valid_wireless_bool_value(field(req, "disabled")) ||
+        !valid_wireless_bool_value(field(req, "isolate")) ||
+        !valid_wireless_bool_value(field(req, "hidden")))
+        return "bad_request";
+    const char *enc = s ? encryption_of(s) : "";
+    if (field(req, "encryption")) {
+        if (!valid_wireless_text(field(req, "encryption"), 1, 63))
+            return "bad_encryption";
+        enc = strval(req, "encryption");
     }
+    if (parse_wireless_encryption(enc, base, sizeof(base)) ||
+        !supports_security(radio, base, features))
+        return "bad_encryption";
+    if (is_open_encryption(base))
+        return field(req, "password") ? "bad_password" : NULL;
 
-    ctx = uci_alloc_context();
-    if (!ctx) return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    if (collect_wireless_sections(ctx, radio_names, &radio_num, iface_names, &iface_num) != 0 ||
-        validate_radio_list(radio_list_obj, radio_names, radio_num) != 0) {
-        uci_free_context(ctx);
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
+    const char *key = s ? opt(s, "key") : "";
+    if (field(req, "password")) {
+        if (!valid_wireless_text(field(req, "password"), 1, 64))
+            return "bad_password";
+        key = strval(req, "password");
+    } else if (s && is_open_encryption(encryption_of(s))) {
+        return "bad_password";
     }
-
-    if (radio_list_type == json_type_array) {
-        list_len = json_object_array_length(radio_list_obj);
-        for (i = 0; i < list_len; i++) {
-            has_change |= apply_radio_item(ctx, json_object_array_get_idx(radio_list_obj, i), iface_names, iface_num);
-            if (has_change < 0) break;
-        }
-    } else {
-        json_object_object_foreach(radio_list_obj, key, val) {
-            (void)key;
-            has_change |= apply_radio_item(ctx, val, iface_names, iface_num);
-            if (has_change < 0) break;
-        }
-    }
-
-    if (has_change < 0) {
-        uci_free_context(ctx);
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
-    if (has_change) {
-        if (fwx_uci_commit(ctx, "wireless") != UCI_OK) {
-            uci_free_context(ctx);
-            return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-        }
-        system("(sleep 2; /sbin/wifi reload) >/dev/null 2>&1 &");
-    }
-
-    uci_free_context(ctx);
-    return fwx_gen_api_response_data(API_CODE_SUCCESS, NULL);
+    return valid_wireless_password(base, key) ? NULL : "bad_password";
 }
 
-struct json_object *fwx_api_set_wireless_interface_info(struct json_object *req_obj)
+static int write_flag(section *s, json *req, const char *key)
 {
-    struct uci_context *ctx = NULL;
-    struct json_object *ssid_list_obj = NULL;
-    enum json_type ssid_list_type;
-    char radio_names[MAX_WIRELESS_SECTION_NUM][MAX_WIRELESS_NAME_LEN] = {{0}};
-    char iface_names[MAX_WIRELESS_SECTION_NUM][MAX_WIRELESS_NAME_LEN] = {{0}};
-    int radio_num = 0;
-    int iface_num = 0;
-    int i = 0;
-    int list_len = 0;
-    int has_change = 0;
-    int processed_num = 0;
+    json *value = field(req, key);
+    if (!value) return 0;
+    return set_opt(s, key, json_to_bool(value, 0) ? "1" : "0");
+}
 
-    if (!req_obj) {
-        LOG_ERROR("set_wireless_interface_info: req_obj is null\n");
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
+static int write_ap(section *s, json *req)
+{
+    if (field(req, "ssid") && set_opt(s, "ssid", strval(req, "ssid"))) return -1;
+    if (field(req, "network") && set_opt(s, "network", strval(req, "network"))) return -1;
+    if (write_flag(s, req, "disabled") || write_flag(s, req, "hidden") || write_flag(s, req, "isolate"))
+        return -1;
+    const char *enc = strval(req, "encryption");
+    if (*enc) {
+        if (!eq(enc, encryption_of(s)) && set_opt(s, "ieee80211w", NULL)) return -1;
+        if (set_opt(s, "encryption", enc)) return -1;
+        if (is_open_encryption(enc) && (set_opt(s, "key", NULL) || set_opt(s, "key1", NULL)))
+            return -1;
+    }
+    return field(req, "password") ? set_opt(s, "key", strval(req, "password")) : 0;
+}
+
+
+
+static section *create_ap(struct uci_package *pkg, const char *radio)
+{
+    unsigned long long id;
+    FILE *fp = fopen("/dev/urandom", "rb");
+    if (!fp) return NULL;
+    size_t n = fread(&id, sizeof(id), 1, fp);
+    fclose(fp);
+    if (!n) return NULL;
+    char name[32];
+    snprintf(name, sizeof(name), "fwx_ap_%016llx", id);
+    struct uci_ptr ptr = { .p = pkg, .section = name, .value = "wifi-iface" };
+    if (uci_lookup_section(pkg->ctx, pkg, name) || uci_set(pkg->ctx, &ptr) || !ptr.s)
+        return NULL;
+    if (set_opt(ptr.s, "device", radio) || set_opt(ptr.s, "mode", "ap"))
+        return NULL;
+    return ptr.s;
+}
+
+static const char *add_aps(struct interface_config *cfg, json *req, json *data, int features)
+{
+    static const char *const keys[] = {
+        "radios", "ssid", "encryption", "password", "network", "hidden", "isolate", "disabled", NULL
+    };
+    struct uci_package *pkg = cfg->pkg[WIRELESS];
+    json *radios = field(req, "radios");
+    if (!input_allowed(req, keys) || !count(radios) || count(radios) > 64)
+        return "bad_request";
+    const char *error = check_network(cfg, NULL, req);
+    if (error) return error;
+    for (int i = 0; i < count(radios); i++) {
+        if (!valid_wireless_text(json_object_array_get_idx(radios, i), 1, 255))
+            return "bad_radio";
+        const char *name = item(radios, i);
+        for (int j = 0; j < i; j++)
+            if (eq(name, item(radios, j))) return "bad_radio";
+        error = check_ap(NULL, lookup(pkg, name, "wifi-device"), req, features);
+        if (error) return error;
+    }
+    json *created = array_field(data, "interfaces");
+    for (int i = 0; i < count(radios); i++) {
+        section *s = create_ap(pkg, item(radios, i));
+        if (!s || write_ap(s, req)) return "save_failed";
+        json *row = json_object_new_object();
+        interface_details(row, s, features);
+        json_object_array_add(created, row);
+    }
+    return NULL;
+}
+
+static const char *update_ap(struct interface_config *cfg, enum wifi_action action,
+                             json *req, json *data, int features)
+{
+    static const char *const keys[] = {
+        "section", "ssid", "encryption", "password", "network", "hidden", "isolate", "disabled", NULL
+    };
+    static const char *const del_keys[] = {"section", NULL};
+    if (!input_allowed(req, action == WIFI_DEL ? del_keys : keys) ||
+        !valid_wireless_text(field(req, "section"), 1, 255))
+        return "bad_request";
+    struct uci_package *pkg = cfg->pkg[WIRELESS];
+    section *s = lookup(pkg, strval(req, "section"), "wifi-iface");
+    if (!s) return "not_found";
+    section *radio = lookup(pkg, opt(s, "device"), "wifi-device");
+    if (!editable_ap(s, radio, features)) return "read_only";
+    if (action == WIFI_DEL) {
+        struct uci_ptr ptr = { .p = pkg, .s = s };
+        put_text(data, "section", s->e.name);
+        return uci_delete(cfg->ctx, &ptr) ? "save_failed" : NULL;
+    }
+    bool changed = false;
+    for (int i = 1; keys[i]; i++)
+        if (field(req, keys[i])) changed = true;
+    if (!changed) return "bad_request";
+    const char *error = check_network(cfg, s, req);
+    if (error) return error;
+    error = check_ap(s, radio, req, features);
+    if (error) return error;
+    if (write_ap(s, req)) return "save_failed";
+    interface_details(data, s, features);
+    return NULL;
+}
+
+static bool normalize_acl_mac(json *value, char mac[18])
+{
+    if (!valid_wireless_text(value, 17, 17)) return false;
+    const char *raw = json_object_get_string(value);
+    for (int i = 0; i < 17; i++) {
+        unsigned char c = raw[i];
+        if (i % 3 == 2 ? c != ':' : !isxdigit(c)) return false;
+        mac[i] = (char)toupper(c);
+    }
+    mac[17] = '\0';
+    return !strchr("13579BDF", mac[1]) && !eq(mac, "00:00:00:00:00:00");
+}
+
+static const char *write_acl(section *s, json *req)
+{
+    const char *mode = strval(req, "macfilter");
+    json *macs = field(req, "maclist");
+    if (!valid_wireless_text(field(req, "macfilter"), 4, 5) || !acl_active(mode))
+        return "bad_request";
+    if (!count(macs)) return "empty_maclist";
+
+    json *seen = json_object_new_object();
+    if (!seen) return "save_failed";
+    const char *error = NULL;
+    if (set_opt(s, "macfilter", mode) || set_opt(s, "maclist", NULL))
+        error = "save_failed";
+    for (int i = 0; !error && i < count(macs); i++) {
+        char mac[18];
+        if (!normalize_acl_mac(json_object_array_get_idx(macs, i), mac))
+            error = "bad_mac";
+        else if (field(seen, mac))
+            error = "duplicate_mac";
+        else if (iface_add_list_value(s, "maclist", mac))
+            error = "save_failed";
+        else
+            put_bool(seen, mac, true);
+    }
+    json_object_put(seen);
+    return error;
+}
+
+static const char *clear_acl(section *s)
+{
+    return set_opt(s, "macfilter", NULL) || set_opt(s, "maclist", NULL) ? "save_failed" : NULL;
+}
+
+static const char *update_acl(struct interface_config *cfg, enum wifi_action action,
+                              json *req, json *data, int features)
+{
+    static const char *const keys[] = {"section", "macfilter", "maclist", "new_section", NULL};
+    static const char *const del_keys[] = {"section", NULL};
+    if (!input_allowed(req, action == WIFI_ACL_DEL ? del_keys : keys) ||
+        !valid_wireless_text(field(req, "section"), 1, 255))
+        return "bad_request";
+    struct uci_package *pkg = cfg->pkg[WIRELESS];
+    section *s = lookup(pkg, strval(req, "section"), "wifi-iface");
+    if (!s) return "not_found";
+    if (!editable_acl(s, features)) return "read_only";
+    bool active = acl_active(opt(s, "macfilter"));
+    if (action == WIFI_ACL_ADD && active) return "acl_exists";
+    if (action != WIFI_ACL_ADD && !active) return "not_found";
+    if (action == WIFI_ACL_DEL) {
+        put_text(data, "section", s->e.name);
+        return clear_acl(s);
     }
 
-    ssid_list_obj = json_object_object_get(req_obj, "ssid_list");
-    if (!ssid_list_obj) {
-        LOG_ERROR("set_wireless_interface_info: missing ssid_list\n");
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
+    section *target = s;
+    if (field(req, "new_section")) {
+        if (action != WIFI_ACL_MOD || !valid_wireless_text(field(req, "new_section"), 1, 255))
+            return "bad_request";
+        target = lookup(pkg, strval(req, "new_section"), "wifi-iface");
+        if (!target) return "not_found";
+        if (!editable_acl(target, features)) return "read_only";
+        if (target != s && acl_active(opt(target, "macfilter"))) return "acl_exists";
     }
-    ssid_list_type = json_object_get_type(ssid_list_obj);
-    if (ssid_list_type != json_type_array && ssid_list_type != json_type_object) {
-        LOG_ERROR("set_wireless_interface_info: invalid ssid_list type=%d\n", ssid_list_type);
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
+    const char *error = write_acl(target, req);
+    if (error) return error;
+    put_text(data, "section", target->e.name);
+    return target == s ? NULL : clear_acl(s);
+}
 
-    ctx = uci_alloc_context();
-    if (!ctx) {
-        LOG_ERROR("set_wireless_interface_info: alloc uci ctx failed\n");
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
+static bool valid_choice(json *choices, const char *value)
+{
+    json *choice = find_by(choices, "value", value);
+    bool allowed = choice && json_object_get_boolean(field(choice, "available"));
+    json_object_put(choices);
+    return allowed;
+}
 
-    if (collect_wireless_sections(ctx, radio_names, &radio_num, iface_names, &iface_num) != 0) {
-        LOG_ERROR("set_wireless_interface_info: collect_wireless_sections failed\n");
-        uci_free_context(ctx);
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
+static const char *update_radio(struct interface_config *cfg, json *req, json *data)
+{
+    static const char *const keys[] = {"radio", "channel", "country", "htmode", "disabled", NULL};
+    if (!input_allowed(req, keys) || !valid_wireless_text(field(req, "radio"), 1, 255) ||
+        !valid_wireless_bool_value(field(req, "disabled")))
+        return "bad_request";
+    const char *name = strval(req, "radio");
+    section *s = lookup(cfg->pkg[WIRELESS], name, "wifi-device");
+    if (!s) return "not_found";
+    bool any = field(req, "disabled") != NULL;
+    for (int i = 1; i <= 3; i++) {
+        const char *key = keys[i];
+        if (!field(req, key)) continue;
+        any = true;
+        if (!valid_wireless_text(field(req, key), 0, 16)) return "bad_request";
+        const char *value = strval(req, key);
+        if (eq(value, opt(s, key))) continue;
+        if (eq(key, "channel") && !valid_choice(build_iwinfo_channel_list(name, opt(s, "band")), value))
+            return "bad_channel";
+        if (eq(key, "htmode") && !valid_choice(build_iwinfo_htmode_list(name), value))
+            return "bad_htmode";
+        if (eq(key, "country") && *value && !eq(value, "00") &&
+            !valid_choice(build_iwinfo_country_list(name), value))
+            return "bad_country";
+        if (set_opt(s, key, value)) return "save_failed";
     }
+    if (!any) return "bad_request";
+    if (write_flag(s, req, "disabled")) return "save_failed";
+    put_text(data, "radio", name);
+    return NULL;
+}
 
-    if (validate_ssid_list(ctx, ssid_list_obj, radio_names, radio_num, iface_names, iface_num, wireless_security_features())) {
-        uci_free_context(ctx);
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
+static const char *process_wireless(struct interface_config *cfg, enum wifi_action action,
+                                    json *req, json *data)
+{
+    const char *path = "/etc/config/wireless";
+    if (action != WIFI_LIST && action != RADIO_LIST && action != WIFI_ACL_LIST &&
+        !json_object_is_type(req, json_type_object))
+        return "bad_request";
+    if (action == WIFI_INFO && !valid_wireless_text(field(req, "section"), 1, 255))
+        return "bad_request";
+    cfg->ctx = uci_alloc_context();
+    if (!cfg->ctx || stat(path, &cfg->original[WIRELESS]) ||
+        uci_load(cfg->ctx, path, &cfg->pkg[WIRELESS]))
+        return "load_failed";
+    if ((action == WIFI_LIST || action == WIFI_ADD || (action == WIFI_MOD && field(req, "network"))) &&
+        uci_load(cfg->ctx, "/etc/config/network", &cfg->pkg[NETWORK]))
+        return "load_failed";
+
+    int features = action == RADIO_MOD ? 0 : wireless_security_features();
+    const char *error;
+    switch (action) {
+    case WIFI_LIST:
+    case WIFI_INFO:
+    case RADIO_LIST:
+    case WIFI_ACL_LIST:
+        return read_wireless(cfg, action, req, data, features);
+    case WIFI_ADD:
+        error = add_aps(cfg, req, data, features);
+        break;
+    case WIFI_MOD:
+    case WIFI_DEL:
+        error = update_ap(cfg, action, req, data, features);
+        break;
+    case WIFI_ACL_ADD:
+    case WIFI_ACL_MOD:
+    case WIFI_ACL_DEL:
+        error = update_acl(cfg, action, req, data, features);
+        break;
+    case RADIO_MOD:
+        error = update_radio(cfg, req, data);
+        break;
+    default:
+        return "bad_request";
     }
+    if (error) return error;
+    return apply_wireless_config(cfg);
+}
 
-    if (ssid_list_type == json_type_array) {
-        list_len = json_object_array_length(ssid_list_obj);
-        for (i = 0; i < list_len; i++) {
-            struct json_object *item = json_object_array_get_idx(ssid_list_obj, i);
-            has_change |= apply_ssid_item(ctx, item, iface_names, iface_num);
-            if (has_change < 0) break;
-            processed_num++;
-        }
-    } else {
-        json_object_object_foreach(ssid_list_obj, key, val) {
-            (void)key;
-            has_change |= apply_ssid_item(ctx, val, iface_names, iface_num);
-            if (has_change < 0) break;
-            processed_num++;
-        }
-    }
-    LOG_INFO("set_wireless_interface_info: list_type=%d processed=%d changed=%d\n",
-             ssid_list_type, processed_num, has_change);
+static json *wireless_request(enum wifi_action action, json *req)
+{
+    struct interface_config cfg = {0};
+    json *data = json_object_new_object();
+    const char *error = process_wireless(&cfg, action, req, data);
+    if (cfg.ctx) uci_free_context(cfg.ctx);
+    if (!error) return fwx_gen_api_response_data(API_CODE_SUCCESS, data);
+    json_object_put(data);
+    json *reply = fwx_gen_api_response_data(API_CODE_ERROR, NULL);
+    put_text(reply, "message", error);
+    return reply;
+}
 
-    if (has_change < 0) {
-        uci_free_context(ctx);
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
-    if (has_change) {
-        if (fwx_uci_commit(ctx, "wireless") != UCI_OK) {
-            LOG_ERROR("set_wireless_interface_info: commit wireless failed\n");
-            uci_free_context(ctx);
-            return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-        }
-        system("(sleep 2; /sbin/wifi reload) >/dev/null 2>&1 &");
-    }
 
-    uci_free_context(ctx);
+json *fwx_api_get_wireless_interface_list(json *req)
+{
+    return wireless_request(WIFI_LIST, req);
+}
 
-    return fwx_gen_api_response_data(API_CODE_SUCCESS, NULL);
+json *fwx_api_get_wireless_interface_info(json *req)
+{
+    return wireless_request(WIFI_INFO, req);
+}
+
+json *fwx_api_add_wireless_interface(json *req)
+{
+    return wireless_request(WIFI_ADD, req);
+}
+
+json *fwx_api_mod_wireless_interface(json *req)
+{
+    return wireless_request(WIFI_MOD, req);
+}
+
+json *fwx_api_del_wireless_interface(json *req)
+{
+    return wireless_request(WIFI_DEL, req);
+}
+
+json *fwx_api_get_wireless_radio_list(json *req)
+{
+    return wireless_request(RADIO_LIST, req);
+}
+
+json *fwx_api_mod_wireless_radio(json *req)
+{
+    return wireless_request(RADIO_MOD, req);
+}
+
+json *fwx_api_get_wireless_acl_list(json *req)
+{
+    return wireless_request(WIFI_ACL_LIST, req);
+}
+
+json *fwx_api_add_wireless_acl(json *req)
+{
+    return wireless_request(WIFI_ACL_ADD, req);
+}
+
+json *fwx_api_mod_wireless_acl(json *req)
+{
+    return wireless_request(WIFI_ACL_MOD, req);
+}
+
+json *fwx_api_del_wireless_acl(json *req)
+{
+    return wireless_request(WIFI_ACL_DEL, req);
 }

@@ -34,8 +34,11 @@
 #define CLIENT_DATA_BASE_DIR_DEFAULT "/tmp/fwx/client_data"
 #include "fwx_app_filter.h"
 #include "fwx_mac_filter.h"
+#include "fwx_rule_users.h"
 #include "fwx_record.h"
 #include "fwx_network.h"
+#include "fwx_ipv6.h"
+#include "fwx_dhcp.h"
 #include "fwx_fastnat.h"
 #include "fwx_wireless.h"
 #include "fwx_firewall.h"
@@ -1680,37 +1683,6 @@ static void build_dashboard_version(struct json_object *system_status, char *ver
         }
     }
 }
-static int pc_is_rule_applicable(struct json_object *rule_obj, const char *target_mac)
-{
-    struct json_object *mode_obj = NULL;
-    struct json_object *user_mac_obj = NULL;
-    const char *user_mac = NULL;
-    int mode = 1;
-
-    if (!rule_obj || !json_object_is_type(rule_obj, json_type_object) || !target_mac || target_mac[0] == '\0') {
-        return 0;
-    }
-
-    if (json_object_object_get_ex(rule_obj, "mode", &mode_obj)) {
-        mode = json_object_get_int(mode_obj);
-    }
-    if (json_object_object_get_ex(rule_obj, "user_mac", &user_mac_obj)) {
-        user_mac = json_object_get_string(user_mac_obj);
-    }
-
-    if (mode == 1) {
-        return 1;
-    }
-    if (mode == 2) {
-        return (user_mac && user_mac[0] != '\0' && strcasecmp(user_mac, target_mac) == 0) ? 1 : 0;
-    }
-
-    if (!user_mac || user_mac[0] == '\0') {
-        return 1;
-    }
-    return strcasecmp(user_mac, target_mac) == 0 ? 1 : 0;
-}
-
 static struct json_object *pc_build_appfilter_rule(struct json_object *rule_obj, int current_weekday, int current_minutes)
 {
     struct json_object *out_obj = NULL;
@@ -2191,6 +2163,7 @@ static struct json_object *pc_build_appfilter_rule_detail_summary(struct json_ob
     json_object_object_add(detail_obj, "rule_name", json_object_new_string(rule_name));
     json_object_object_add(detail_obj, "mode", json_object_new_int(mode_obj ? json_object_get_int(mode_obj) : 1));
     json_object_object_add(detail_obj, "user_mac", json_object_new_string(user_mac));
+    json_object_object_add(detail_obj, "mac_list", pc_get_array_field(rule_obj, "mac_list"));
     json_object_object_add(detail_obj, "time_rules",
         (time_rules_obj && json_object_is_type(time_rules_obj, json_type_array)) ?
             json_object_get(time_rules_obj) : json_object_new_array());
@@ -2403,6 +2376,18 @@ static int pc_get_today_usage_by_mac(const char *target_mac,
     return -1;
 }
 
+static void add_client_identity(struct json_object *obj, const client_node_t *client)
+{
+    const char *brand = client->brand[0] ? client->brand : client->oui_brand;
+
+    if (brand && brand[0])
+        json_object_object_add(obj, "brand", json_object_new_string(brand));
+    if (client->os[0])
+        json_object_object_add(obj, "os", json_object_new_string(client->os));
+    if (client->model[0])
+        json_object_object_add(obj, "model", json_object_new_string(client->model));
+}
+
 void all_users_callback(void *arg, client_node_t *client)
 {
     int flag = 0;
@@ -2452,6 +2437,7 @@ void all_users_callback(void *arg, client_node_t *client)
     json_object_object_add(user_obj, "active", json_object_new_int(client->active));
     json_object_object_add(user_obj, "is_wireless", json_object_new_int(client->is_wireless));
     json_object_object_add(user_obj, "terminal_type", json_object_new_string(client->is_wireless ? "wireless" : "wired"));
+    add_client_identity(user_obj, client);
     json_object_object_add(user_obj, "session", json_object_new_int(get_session_count_for_mac(au_info, client->mac)));
     json_object_object_add(user_obj, "online_time", json_object_new_int(client->online_time));
     json_object_object_add(user_obj, "offline_time", json_object_new_int(client->offline_time));
@@ -3893,7 +3879,7 @@ struct json_object *fwx_api_get_parental_control_detail(struct json_object *req_
                     struct json_object *time_rules_obj = NULL;
                     struct json_object *detail_obj = NULL;
 
-                    if (!pc_is_rule_enabled(rule_obj) || !pc_is_rule_applicable(rule_obj, mac)) {
+                    if (!pc_is_rule_enabled(rule_obj) || !fwx_rule_users_matches_mac(rule_obj, mac)) {
                         continue;
                     }
                     json_object_object_get_ex(rule_obj, "time_rules", &time_rules_obj);
@@ -4006,7 +3992,7 @@ struct json_object *fwx_api_get_user_parental_control_rules(struct json_object *
                     struct json_object *rule_obj = json_object_array_get_idx(app_rules, i);
                     struct json_object *item_obj = NULL;
 
-                    if (!pc_is_rule_enabled(rule_obj) || !pc_is_rule_applicable(rule_obj, target_mac)) {
+                    if (!pc_is_rule_enabled(rule_obj) || !fwx_rule_users_matches_mac(rule_obj, target_mac)) {
                         continue;
                     }
 
@@ -4027,7 +4013,7 @@ struct json_object *fwx_api_get_user_parental_control_rules(struct json_object *
                     struct json_object *rule_obj = json_object_array_get_idx(mac_rules, i);
                     struct json_object *item_obj = NULL;
 
-                    if (!pc_is_rule_enabled(rule_obj) || !pc_is_rule_applicable(rule_obj, target_mac)) {
+                    if (!pc_is_rule_enabled(rule_obj) || !fwx_rule_users_matches_mac(rule_obj, target_mac)) {
                         continue;
                     }
 
@@ -7757,6 +7743,7 @@ struct json_object *fwx_api_get_user_basic_info(struct json_object *req_obj) {
             json_object_object_add(data_obj, "wifi_ifname", json_object_new_string(client->wifi_ifname));
             json_object_object_add(data_obj, "is_wireless", json_object_new_int(client->is_wireless));
             json_object_object_add(data_obj, "terminal_type", json_object_new_string(client->is_wireless ? "wireless" : "wired"));
+            add_client_identity(data_obj, client);
             
 
             daily_hourly_stat_t *today_stat = get_today_stat(client);
@@ -8788,10 +8775,27 @@ static fwx_api_node_t fwx_api_node_list[] = {
     {"add_wan", fwx_api_add_wan, 1, FWX_API_METHOD_POST},
     {"mod_wan", fwx_api_mod_wan, 1, FWX_API_METHOD_POST},
     {"del_wan", fwx_api_del_wan, 1, FWX_API_METHOD_POST},
+    {"get_network_device_list", fwx_api_get_network_device_list, 0, FWX_API_METHOD_GET},
+    {"get_network_device_info", fwx_api_get_network_device_info, 0, FWX_API_METHOD_GET},
+    {"add_network_device", fwx_api_add_network_device, 0, FWX_API_METHOD_POST},
+    {"mod_network_device", fwx_api_mod_network_device, 0, FWX_API_METHOD_POST},
+    {"del_network_device", fwx_api_del_network_device, 0, FWX_API_METHOD_POST},
+    {"get_ipv6_config", fwx_api_get_ipv6_config, 0, FWX_API_METHOD_GET},
+    {"set_ipv6_config", fwx_api_set_ipv6_config, 0, FWX_API_METHOD_POST},
+    {"get_dhcp_config", fwx_api_get_dhcp_config, 0, FWX_API_METHOD_GET},
+    {"set_dhcp_service", fwx_api_set_dhcp_service, 0, FWX_API_METHOD_POST},
+    {"set_dhcp_host", fwx_api_set_dhcp_host, 0, FWX_API_METHOD_POST},
+    {"get_dhcp_leases", fwx_api_get_dhcp_leases, 0, FWX_API_METHOD_GET},
+    {"get_interface_list", fwx_api_get_interface_list, 0, FWX_API_METHOD_GET},
+    {"get_interface_info", fwx_api_get_interface_info, 0, FWX_API_METHOD_GET},
+    {"get_interface_status", fwx_api_get_interface_status, 0, FWX_API_METHOD_GET},
+    {"add_interface", fwx_api_add_interface, 0, FWX_API_METHOD_POST},
+    {"mod_interface", fwx_api_mod_interface, 0, FWX_API_METHOD_POST},
+    {"del_interface", fwx_api_del_interface, 0, FWX_API_METHOD_POST},
     {"get_lan_info", fwx_api_get_lan_info, 0, FWX_API_METHOD_GET},
-    {"set_lan_info", fwx_api_set_lan_info, 1, FWX_API_METHOD_POST},
+    {"set_lan_info", fwx_api_set_lan_info, 0, FWX_API_METHOD_POST},
     {"get_wan_info", fwx_api_get_wan_info, 0, FWX_API_METHOD_GET},
-    {"set_wan_info", fwx_api_set_wan_info, 1, FWX_API_METHOD_POST},
+    {"set_wan_info", fwx_api_set_wan_info, 0, FWX_API_METHOD_POST},
 	{"get_firewall", fwx_api_get_firewall, 0, FWX_API_METHOD_GET},
     {"set_firewall", fwx_api_set_firewall, 1, FWX_API_METHOD_POST},
     {"get_ddns_services", fwx_api_get_ddns_services, 0, FWX_API_METHOD_GET},
@@ -8799,10 +8803,17 @@ static fwx_api_node_t fwx_api_node_list[] = {
     {"save_ddns_service", fwx_api_save_ddns_service, 1, FWX_API_METHOD_POST},
     {"delete_ddns_service", fwx_api_delete_ddns_service, 1, FWX_API_METHOD_POST},
     {"update_ddns_service", fwx_api_update_ddns_service, 1, FWX_API_METHOD_POST},
+    {"get_wireless_interface_list", fwx_api_get_wireless_interface_list, 0, FWX_API_METHOD_GET},
     {"get_wireless_interface_info", fwx_api_get_wireless_interface_info, 0, FWX_API_METHOD_GET},
-    {"set_wireless_interface_info", fwx_api_set_wireless_interface_info, 1, FWX_API_METHOD_POST},
-    {"get_wireless_radio_info", fwx_api_get_wireless_radio_info, 0, FWX_API_METHOD_GET},
-    {"set_wireless_radio_info", fwx_api_set_wireless_radio_info, 1, FWX_API_METHOD_POST},
+    {"add_wireless_interface", fwx_api_add_wireless_interface, 0, FWX_API_METHOD_POST},
+    {"mod_wireless_interface", fwx_api_mod_wireless_interface, 0, FWX_API_METHOD_POST},
+    {"del_wireless_interface", fwx_api_del_wireless_interface, 0, FWX_API_METHOD_POST},
+    {"get_wireless_radio_list", fwx_api_get_wireless_radio_list, 0, FWX_API_METHOD_GET},
+    {"mod_wireless_radio", fwx_api_mod_wireless_radio, 0, FWX_API_METHOD_POST},
+    {"get_wireless_acl_list", fwx_api_get_wireless_acl_list, 0, FWX_API_METHOD_GET},
+    {"add_wireless_acl", fwx_api_add_wireless_acl, 0, FWX_API_METHOD_POST},
+    {"mod_wireless_acl", fwx_api_mod_wireless_acl, 0, FWX_API_METHOD_POST},
+    {"del_wireless_acl", fwx_api_del_wireless_acl, 0, FWX_API_METHOD_POST},
     {"get_fastnat_status", fwx_api_get_fastnat_status, 0, FWX_API_METHOD_GET},
     {"get_fastnat_config", fwx_api_get_fastnat_config, 0, FWX_API_METHOD_GET},
     {"set_fastnat_config", fwx_api_set_fastnat_config, 1, FWX_API_METHOD_POST},
@@ -8866,7 +8877,7 @@ int ubus_handle_common(struct ubus_context *ctx, struct ubus_object *obj, struct
     }
     if (api_name && strcmp(api_name, "get_all_users") != 0)
         fwx_note_api_activity();
-    LOG_DEBUG("req data = %s\n", json_object_get_string(req_obj));
+    LOG_DEBUG("common API: %s\n", api_name);
     if (fwx_api_need_copyright(api_name) && !fwx_validate_api_request(req_obj)) {
         struct json_object *error_response;
 

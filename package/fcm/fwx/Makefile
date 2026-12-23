@@ -3,6 +3,7 @@ include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=fwx
+PKG_RELEASE:=2
 include $(INCLUDE_DIR)/package.mk
 
 PKG_AUTOLOAD:=fwx

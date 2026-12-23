@@ -2,7 +2,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=fwxd
-PKG_VERSION:=1.0.5
+PKG_VERSION:=1.0.6
 PKG_RELEASE:=1
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
@@ -52,6 +52,8 @@ define Package/fwxd/install
 	$(INSTALL_DIR) $(1)/fwx_data
 	$(INSTALL_DIR) $(1)/fwx_root
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d/
+	$(INSTALL_DIR) $(1)/www/luci-static/resources/brand_icons
+	$(INSTALL_DATA) ./files/brand_icons/*.png $(1)/www/luci-static/resources/brand_icons/
 	$(INSTALL_DATA) ./files/feature.bin $(1)/etc/fwxd/feature.bin
 	$(INSTALL_DATA) ./files/custom_feature.cfg $(1)/etc/fwxd/custom_feature.cfg
 	$(INSTALL_BIN) ./files/uci-defaults/* $(1)/etc/uci-defaults/

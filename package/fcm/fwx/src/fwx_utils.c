@@ -11,6 +11,7 @@
 #include <linux/string.h>
 #include <linux/version.h>
 #include "fwx_utils.h"
+#include "fwx_strings.h"
 #define MAX_DUMP_STR_LEN 256
 
 u_int32_t af_get_timestamp_sec(void)
@@ -82,7 +83,7 @@ char *k_trim(char *s)
 	if ((s != start) || (bk != last))
 	{
 		len = last - start + 1;
-		strncpy(s, start, len);
+		fwx_strncpy(s, start, len);
 		s[len] = '\0';
 	}
 	return s;
@@ -107,7 +108,7 @@ void dump_str(char *name, unsigned char *p, int len)
 		len = MAX_DUMP_STR_LEN - 1;
 	}
 	printk("%s: ",name);
-	strncpy(buf, p, len);
+	fwx_strncpy(buf, p, len);
 	printk("[%s]\n", buf);
 }
 int isprint_char(unsigned char c)

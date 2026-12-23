@@ -5,7 +5,7 @@
 */
 #ifndef __FWX_H__
 #define __FWX_H__
-#define FWX_VERSION "1.0.4"
+#define FWX_VERSION "1.0.6"
 #define MAX_FWX_NL_MSG_LEN 1024
 #define FWX_TIMER_INTERVAL 1
 #define MAX_HOST_LEN 40
@@ -124,6 +124,10 @@ typedef struct http_proto{
 	int url_len;
 	char *host_pos;
 	int host_len;
+	char *ua_pos;
+	int ua_len;
+	char *uri_pos;
+	int uri_len;
 	char *data_pos;
 	int data_len;
 }http_proto_t;
@@ -210,6 +214,7 @@ typedef struct flow_info{
 	u_int8_t dir;
 	u_int16_t total_len;
 	u_int8_t client_hello;
+	u_int8_t dns_feature_match;
 	af_feature_node_t *feature;
 }flow_info_t;
 

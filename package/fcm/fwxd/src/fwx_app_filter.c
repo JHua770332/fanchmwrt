@@ -23,6 +23,8 @@
 #include <json-c/json.h>
 
 #include "fwx_utils.h"
+#include "fwx_app_filter.h"
+#include "fwx_rule_users.h"
 
 
 #define APPFILTER_RULES_STATE_FILE "/tmp/appfilter_rules_state"
@@ -148,6 +150,8 @@ struct json_object *fwx_api_get_filter_rules(struct json_object *req_obj) {
         json_object_object_add(rule_obj, "mode", json_object_new_int(mode_str ? atoi(mode_str) : 0));
         json_object_object_add(rule_obj, "user_mac", json_object_new_string(user_mac_str ? user_mac_str : ""));
         json_object_object_add(rule_obj, "user_name", json_object_new_string(user_name_str ? user_name_str : ""));
+        json_object_object_add(rule_obj, "mac_list",
+            fwx_rule_users_mac_array(uci_lookup_option(uci_ctx, s, "mac_list")));
         json_object_object_add(rule_obj, "enabled", json_object_new_int(enabled_str ? atoi(enabled_str) : 1));
         json_object_object_add(rule_obj, "filter_quic", json_object_new_int(filter_quic_str ? atoi(filter_quic_str) : 0));
 
@@ -238,8 +242,6 @@ struct json_object *fwx_api_get_filter_rules(struct json_object *req_obj) {
 struct json_object *fwx_api_add_filter_rule(struct json_object *req_obj) {
     struct json_object *name_obj = json_object_object_get(req_obj, "name");
     struct json_object *mode_obj = json_object_object_get(req_obj, "mode");
-    struct json_object *user_mac_obj = json_object_object_get(req_obj, "user_mac");
-    struct json_object *user_name_obj = json_object_object_get(req_obj, "user_name");
     struct json_object *enabled_obj = json_object_object_get(req_obj, "enabled");
     struct json_object *filter_quic_obj = json_object_object_get(req_obj, "filter_quic");
     struct json_object *time_rules_obj = json_object_object_get(req_obj, "time_rules");
@@ -256,6 +258,12 @@ struct json_object *fwx_api_add_filter_rule(struct json_object *req_obj) {
         return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
     }
     
+
+    const char *users_error = fwx_rule_users_prepare(uci_ctx, "appfilter", -1, req_obj);
+    if (users_error) {
+        uci_free_context(uci_ctx);
+        return fwx_rule_users_error(users_error);
+    }
 
     int rule_id = (int)time(NULL);
     
@@ -276,16 +284,7 @@ struct json_object *fwx_api_add_filter_rule(struct json_object *req_obj) {
     snprintf(mode_str, sizeof(mode_str), "%d", json_object_get_int(mode_obj));
     fwx_uci_set_value(uci_ctx, buf, mode_str);
     
-    if (user_mac_obj) {
-        snprintf(buf, sizeof(buf), "appfilter.@rule[-1].user_mac");
-        fwx_uci_set_value(uci_ctx, buf, json_object_get_string(user_mac_obj));
-    }
-    
-    if (user_name_obj) {
-        snprintf(buf, sizeof(buf), "appfilter.@rule[-1].user_name");
-        fwx_uci_set_value(uci_ctx, buf, json_object_get_string(user_name_obj));
-    }
-    
+
     snprintf(buf, sizeof(buf), "appfilter.@rule[-1].enabled");
     char enabled_str[16];
     int enabled = enabled_obj ? json_object_get_int(enabled_obj) : 1;
@@ -343,7 +342,11 @@ struct json_object *fwx_api_add_filter_rule(struct json_object *req_obj) {
         }
     }
     
-    fwx_uci_commit(uci_ctx, "appfilter");
+    if (fwx_rule_users_save(uci_ctx, "appfilter", -1, req_obj) < 0 ||
+        fwx_uci_commit(uci_ctx, "appfilter") != UCI_OK) {
+        uci_free_context(uci_ctx);
+        return fwx_rule_users_error("Failed to save application filter users");
+    }
     uci_free_context(uci_ctx);
     
 
@@ -377,6 +380,12 @@ struct json_object *fwx_api_update_filter_rule(struct json_object *req_obj) {
         return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
     }
     
+    const char *users_error = fwx_rule_users_prepare(uci_ctx, "appfilter", index, req_obj);
+    if (users_error) {
+        uci_free_context(uci_ctx);
+        return fwx_rule_users_error(users_error);
+    }
+
     char buf[256];
     
 
@@ -393,19 +402,7 @@ struct json_object *fwx_api_update_filter_rule(struct json_object *req_obj) {
         snprintf(mode_str, sizeof(mode_str), "%d", json_object_get_int(mode_obj));
         fwx_uci_set_value(uci_ctx, buf, mode_str);
     }
-    
-    struct json_object *user_mac_obj = json_object_object_get(req_obj, "user_mac");
-    if (user_mac_obj) {
-        snprintf(buf, sizeof(buf), "appfilter.@rule[%d].user_mac", index);
-        fwx_uci_set_value(uci_ctx, buf, json_object_get_string(user_mac_obj));
-    }
-    
-    struct json_object *user_name_obj = json_object_object_get(req_obj, "user_name");
-    if (user_name_obj) {
-        snprintf(buf, sizeof(buf), "appfilter.@rule[%d].user_name", index);
-        fwx_uci_set_value(uci_ctx, buf, json_object_get_string(user_name_obj));
-    }
-    
+
     struct json_object *enabled_obj = json_object_object_get(req_obj, "enabled");
     if (enabled_obj) {
         snprintf(buf, sizeof(buf), "appfilter.@rule[%d].enabled", index);
@@ -421,17 +418,11 @@ struct json_object *fwx_api_update_filter_rule(struct json_object *req_obj) {
         snprintf(filter_quic_str, sizeof(filter_quic_str), "%d", json_object_get_int(filter_quic_obj) ? 1 : 0);
         fwx_uci_set_value(uci_ctx, buf, filter_quic_str);
     }
-    
-
-    snprintf(buf, sizeof(buf), "appfilter.@rule[%d].time_rule", index);
-    fwx_uci_delete(uci_ctx, buf);
-    
-    snprintf(buf, sizeof(buf), "appfilter.@rule[%d].app_id", index);
-    fwx_uci_delete(uci_ctx, buf);
-    
 
     struct json_object *time_rules_obj = json_object_object_get(req_obj, "time_rules");
     if (time_rules_obj) {
+        snprintf(buf, sizeof(buf), "appfilter.@rule[%d].time_rule", index);
+        fwx_uci_delete(uci_ctx, buf);
         int time_rules_len = json_object_array_length(time_rules_obj);
         for (i = 0; i < time_rules_len; i++) {
             struct json_object *time_rule_obj = json_object_array_get_idx(time_rules_obj, i);
@@ -465,6 +456,8 @@ struct json_object *fwx_api_update_filter_rule(struct json_object *req_obj) {
 
     struct json_object *app_ids_obj = json_object_object_get(req_obj, "app_ids");
     if (app_ids_obj) {
+        snprintf(buf, sizeof(buf), "appfilter.@rule[%d].app_id", index);
+        fwx_uci_delete(uci_ctx, buf);
         int app_ids_len = json_object_array_length(app_ids_obj);
         for (i = 0; i < app_ids_len; i++) {
             struct json_object *app_id_obj = json_object_array_get_idx(app_ids_obj, i);
@@ -477,7 +470,11 @@ struct json_object *fwx_api_update_filter_rule(struct json_object *req_obj) {
         }
     }
     
-    fwx_uci_commit(uci_ctx, "appfilter");
+    if (fwx_rule_users_save(uci_ctx, "appfilter", index, req_obj) < 0 ||
+        fwx_uci_commit(uci_ctx, "appfilter") != UCI_OK) {
+        uci_free_context(uci_ctx);
+        return fwx_rule_users_error("Failed to save application filter users");
+    }
     uci_free_context(uci_ctx);
     
 

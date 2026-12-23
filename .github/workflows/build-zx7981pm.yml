@@ -10,6 +10,8 @@ on:
       - 'target/linux/mediatek/patches-6.12/970-usb-serial-option-add-5g-modem-ids.patch'
       - 'target/linux/mediatek/filogic/base-files/**'
       - 'package/fcm/luci-theme-fanchmwrt/**'
+      - 'package/fcm/fwxd/**'
+      - 'package/fcm/fwx/**'
       - 'feeds_patches/**'
       - '.github/workflows/build-zx7981pm.yml'
 
@@ -135,6 +137,46 @@ jobs:
           # fwxd: dashboard 主接口 wifi_temp 也要能从 hwmon 读 mt7915 温度
           grep -q "hwmon" package/fcm/fwxd/src/fwx_ubus.c
           grep -q "mt7915" package/fcm/fwxd/src/fwx_ubus.c
+          # ===== fwxd 1.0.6 / fwx 1.0.6: 接口管理 / 无线接口 新 API =====
+          # 页面 (feeds luci-app-fwx-network/wireless) 调用 get_interface_list / get_wireless_interface_list
+          # 等新 API, fwxd 必须同步升级, 否则返回 code=4000 "加载失败"
+          grep -q 'PKG_VERSION:=1.0.6' package/fcm/fwxd/Makefile
+          test -s package/fcm/fwxd/src/fwx_interfaces.c
+          test -s package/fcm/fwxd/src/fwx_interface_status.c
+          test -s package/fcm/fwxd/src/fwx_ipv6.c
+          test -s package/fcm/fwxd/src/fwx_dhcp.c
+          test -s package/fcm/fwxd/src/fwx_devices.c
+          test -s package/fcm/fwxd/src/interface_config.c
+          test -s package/fcm/fwxd/src/fwx_oui.c
+          test -s package/fcm/fwxd/src/fwx_rule_users.c
+          grep -q '"get_interface_list", fwx_api_get_interface_list' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q '"get_interface_info", fwx_api_get_interface_info' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q '"get_interface_status", fwx_api_get_interface_status' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q '"add_interface", fwx_api_add_interface' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q '"mod_interface", fwx_api_mod_interface' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q '"del_interface", fwx_api_del_interface' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q '"get_wireless_interface_list", fwx_api_get_wireless_interface_list' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q '"get_wireless_radio_list", fwx_api_get_wireless_radio_list' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q '"get_wireless_acl_list", fwx_api_get_wireless_acl_list' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q '"get_dhcp_config", fwx_api_get_dhcp_config' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q '"get_ipv6_config", fwx_api_get_ipv6_config' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q '"get_network_device_list", fwx_api_get_network_device_list' package/fcm/fwxd/src/fwx_ubus.c
+          # 内核模块 fwx 1.0.6: /proc/net/af_client_identity, 多 LAN 接口, fwx_is_lan_device
+          grep -q 'FWX_VERSION "1.0.6"' package/fcm/fwx/src/fwx.h
+          test -s package/fcm/fwx/src/fwx_client_identity.c
+          test -s package/fcm/fwx/src/fwx_strings.c
+          grep -q "af_client_identity" package/fcm/fwx/src/fwx_client_fs.c
+          grep -q "lan_ifname_list" package/fcm/fwx/src/fwx_log.c
+          grep -q "fwx_is_lan_device" package/fcm/fwx/src/fwx_client.c
+          grep -q "fwx_client_identity.o" package/fcm/fwx/src/Makefile
+          grep -q "fwx_strings.o" package/fcm/fwx/src/Makefile
+          # 页面/控制器确实来自 feeds 且调用新 API (若 feed 回退到旧版则这里会失败)
+          NETCTL="$(find feeds -path '*luci-app-fwx-network/luasrc/controller/fwx_network.lua' | head -1)"
+          WIRCTL="$(find feeds -path '*luci-app-fwx-wireless/luasrc/controller/fwx_wireless_base_setting.lua' | head -1)"
+          test -n "$NETCTL"; test -n "$WIRCTL"
+          grep -q 'get_interface_list' "$NETCTL"
+          grep -q 'get_wireless_interface_list' "$WIRCTL"
+          echo "fwxd 1.0.6 / fwx 1.0.6 接口管理/无线接口 API 检查通过"
           # 主题: 服务选项图标/映射与版本号样式
           test -s package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/fanchmwrt/icons/fwx_services.svg
           grep -q "fwx_services" package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/resources/menu-fanchmwrt.js
@@ -282,6 +324,7 @@ jobs:
             **固件版本**: `JHWRT261221-1.0.1` (2026-12-23)
 
             ### 修复 (2026-12-23)
+            - **接口管理 / 无线接口 加载失败**: 根因是 feeds 里的 LuCI 页面已升级到新版 (调用 `get_interface_list` / `get_wireless_interface_list` 等新 API), 但固件里的 `fwxd` 仍是 1.0.5 (旧 API), 返回 `code=4000 API not found`。本次将 `fwxd` 升级到 1.0.6 (新增接口管理/设备管理/DHCP/IPv6/无线接口/无线射频/ACL/客户端品牌识别等 27 个新 API), 并将内核模块 `kmod-fwx` 同步到 1.0.6 (新增 `/proc/net/af_client_identity`、多 LAN 接口支持、`fwx_is_lan_device` 等); 同时重新移植了 WiFi 温度 hwmon 读取补丁
             - **FM150-AE 联网慢**: 修复模组上电后要等约 2~3 分钟才能上网 — 根因是默认 `pdp_type=ipv4v6` 让 quectel-CM-M 在 IPv4 拨通后又发 IPv6 WDS 请求, FM150-AE 固件不响应导致卡满 120s 超时才配地址。现在 FM150-AE 默认 IPv4 单栈 (`pdp_type=ip`), 旧配置自动迁移, 拨号脚本运行时也会兜底; 其他模组 (RM500U-CN 等) 仍保持 ipv4v6 不变
             - **仪表盘"联网状态" 404**: 仪表盘卡片链接从已废弃的 `admin/fwx_network/<lan|wan>` 改为 `admin/fwx_network/interfaces` (接口管理页)
             - **配置修复**: 修正 `use_ubus` 被写成带引号脏值 (`''\''1'\''`) 的问题, 并自动迁移旧配置

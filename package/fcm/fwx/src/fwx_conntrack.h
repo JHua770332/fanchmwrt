@@ -16,6 +16,7 @@ typedef enum {
     AF_CONN_NEW = 0,
     AF_CONN_ESTABLISHED,
     AF_CONN_DPI_FINISHED,
+    AF_CONN_DNS_MATCHED,
 } af_conn_state_t;
 
 typedef struct {

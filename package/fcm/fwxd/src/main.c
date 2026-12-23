@@ -14,6 +14,8 @@
 #include "fwx_ubus.h"
 #include "fwx_stat.h"
 #include "fwx_config.h"
+#include "fwx_system.h"
+#include "fwx_network.h"
 #include <time.h>
 #include <signal.h>
 #include <arpa/inet.h>
@@ -33,8 +35,6 @@ int current_log_level = LOG_LEVEL_WARN;
 //int current_log_level = LOG_LEVEL_INFO;
 int g_fwxd_debug_mode = 0;
 
-#define CMD_GET_LAN_IP_FMT   "ifconfig %s | grep 'inet addr' | awk '{print $2}' | awk -F: '{print $2}'"
-#define CMD_GET_LAN_MASK_FMT "ifconfig %s | grep 'inet addr' | awk '{print $4}' | awk -F: '{print $2}'"
 #define CLIENT_BACKUP_SYNC_INTERVAL_SEC 600
 #define GLOBAL_TRAFFIC_BACKUP_SYNC_INTERVAL_SEC 300
 int g_fwx_config_chage = 1;
@@ -281,52 +281,6 @@ int reload_feature(void){
     return 0;
 }
 
-void update_lan_ip(void){
-    char ip_str[32] = {0};
-	char mask_str[32] = {0};
-    struct in_addr addr;
-	struct in_addr mask_addr;
-    char cmd_buf[128] = {0};
-    u_int32_t lan_ip = 0;
-	u_int32_t lan_mask = 0;
-    char lan_ifname[32] = {0};
-    char ip_cmd_buf[128] = {0};
-    char mask_cmd_buf[128] = {0};
-    struct uci_context *ctx = uci_alloc_context();
-    if (!ctx)
-        return;
-	
-    int ret = fwx_uci_get_value(ctx, "appfilter.global.lan_ifname", lan_ifname, sizeof(lan_ifname) - 1);
-    if (ret != 0){
-        strcpy(lan_ifname, "br-lan");
-    }
-    sprintf(ip_cmd_buf, CMD_GET_LAN_IP_FMT, lan_ifname);
-    sprintf(mask_cmd_buf, CMD_GET_LAN_MASK_FMT , lan_ifname);
-
-    exec_with_result_line(ip_cmd_buf, ip_str, sizeof(ip_str));
-    if (strlen(ip_str) < MIN_INET_ADDR_LEN){
-        update_fwx_proc_u32_value("lan_ip", 0);
-    }
-    else{
-        inet_aton(ip_str, &addr);
-        lan_ip = addr.s_addr;
-        update_fwx_proc_u32_value("lan_ip", lan_ip);
-    }
-
-    exec_with_result_line(mask_cmd_buf, mask_str, sizeof(mask_str));
-
-    if (strlen(mask_str) < MIN_INET_ADDR_LEN){
-        update_fwx_proc_u32_value("lan_mask", 0);
-    }
-    else{
-        inet_aton(mask_str, &mask_addr);
-        lan_mask = mask_addr.s_addr;
-        update_fwx_proc_u32_value("lan_mask", lan_mask);
-    }
-	uci_free_context(ctx);
-}
-
-
 void daily_archive_handle(void){
     time_t now = time(NULL);
     struct tm *tm_info = localtime(&now);
@@ -363,7 +317,7 @@ void fwx_timeout_handler(struct uloop_timeout *t)
     }
     if (count % 20 == 0){
         daily_archive_handle();
-        update_lan_ip();
+        sync_lan_interfaces(0);
         if (check_client_expire()){
             flush_expire_client_node();
         }
@@ -410,18 +364,14 @@ void fwx_timeout_handler(struct uloop_timeout *t)
 void init_system_config_to_proc(void) {
     struct uci_context *ctx = uci_alloc_context();
     if (ctx) {
-        char lan_ifname[32] = {0};
-        int ret = fwx_uci_get_value(ctx, "fwx.global.lan_ifname", lan_ifname, sizeof(lan_ifname) - 1);
-        if (ret != 0) {
-            strcpy(lan_ifname, "br-lan");
-        }
-        update_fwx_proc_value("lan_ifname", lan_ifname);
+        sync_lan_interfaces(1);
 
         int tcp_rst = fwx_uci_get_int_value(ctx, "fwx.global.tcp_rst");
         if (tcp_rst != 0 && tcp_rst != 1) {
             tcp_rst = 1;
         }
         update_fwx_proc_u32_value("tcp_rst", tcp_rst);
+        update_fwx_proc_u32_value("dns_filter", fwx_get_dns_filter(ctx));
 
         int work_mode = fwx_uci_get_int_value(ctx, "fwx.network.work_mode");
         if (work_mode < 0) {
@@ -539,7 +489,9 @@ int main(int argc, char **argv)
     fwx_nl_fd.fd = -1;
     uloop_timeout_set(&fwx_tm, 5000);
     uloop_timeout_add(&fwx_tm);
+    interface_status_init();
     uloop_run();
+    interface_status_cleanup();
     save_all_client_daily_summaries();
     save_current_global_traffic_backup();
     stop_check_thread();

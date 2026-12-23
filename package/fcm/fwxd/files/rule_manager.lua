@@ -153,8 +153,12 @@ local function write_to_dev_fwx(json_str)
         return false
     end
     
-    file:write(json_str)
-    file:close()
+    local written, write_error = file:write(json_str)
+    local closed, close_error = file:close()
+    if not written or not closed then
+        log(string.format("ERROR: Device write failed: %s", tostring(write_error or close_error)))
+        return false
+    end
     return true
 end
 
@@ -349,6 +353,35 @@ local function uci_get_all_sections(config, section_type)
     return sections
 end
 
+local function resolve_rule_macs(section)
+    local mode = tonumber(section.mode) or 1
+    local source = section.mac_list
+    local macs, seen = {}, {}
+    if source ~= nil and type(source) ~= "table" then
+        source = {source}
+    end
+    if mode == 1 then
+        return {}, not source or #source == 0
+    end
+    if mode ~= 2 then
+        return {}, false
+    end
+    if not source or #source == 0 then
+        source = {section.user_mac or ""}
+    end
+    for _, value in ipairs(source) do
+        if type(value) ~= "string" or not value:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then
+            return {}, false
+        end
+        local mac = value:lower()
+        if not seen[mac] then
+            seen[mac] = true
+            table.insert(macs, mac)
+        end
+    end
+    return macs, #macs > 0
+end
+
 local function load_appfilter_rules()
     log("=== Loading AppFilter rules from UCI ===")
     
@@ -356,6 +389,7 @@ local function load_appfilter_rules()
     local rules = {}
     
     uci_cursor:foreach("appfilter", "rule", function(section)
+        local mac_list, users_valid = resolve_rule_macs(section)
         local rule = {
             id = tonumber(section.id) or 0,
             name = section.name or "",
@@ -363,6 +397,9 @@ local function load_appfilter_rules()
             enabled = tonumber(section.enabled) or 1,
             filter_quic = tonumber(section.filter_quic) or 0,
             user_mac = section.user_mac or "",
+            mac_list = section.mac_list and mac_list or {},
+            target_macs = mac_list,
+            users_valid = users_valid,
             time_rules = {},
             app_ids = {}
         }
@@ -619,6 +656,7 @@ local function load_macfilter_rules()
     end
     
     uci_cursor:foreach("macfilter", "rule", function(section)
+        local mac_list, users_valid = resolve_rule_macs(section)
         local rule = {
             id = tonumber(section.id) or 0,
             name = section.name or "",
@@ -626,6 +664,9 @@ local function load_macfilter_rules()
             time_mode = tonumber(section.time_mode) or TIME_MODE_RANGE,
             enabled = tonumber(section.enabled) or 1,
             user_mac = section.user_mac or "",
+            mac_list = section.mac_list and mac_list or {},
+            target_macs = mac_list,
+            users_valid = users_valid,
             time_list = {},
             time_limit = section.time_limit or "",
             flow_limit = section.flow_limit or "",
@@ -823,6 +864,17 @@ local function get_macfilter_user_stat()
     return user_active_map, user_flow_bytes_map, user_mac_list
 end
 
+local function copy_rule_detail(value)
+    if type(value) ~= "table" then
+        return value
+    end
+    local copy = {}
+    for key, item in pairs(value) do
+        copy[key] = copy_rule_detail(item)
+    end
+    return copy
+end
+
 local function append_detail_for_mac(detail_map, mac, detail)
     if not detail_map or not mac or mac == "" or not detail then
         return
@@ -830,7 +882,7 @@ local function append_detail_for_mac(detail_map, mac, detail)
     if not detail_map[mac] then
         detail_map[mac] = {}
     end
-    table.insert(detail_map[mac], detail)
+    table.insert(detail_map[mac], copy_rule_detail(detail))
 end
 
 local function parse_app_rule_category_stats(app_ids)
@@ -915,6 +967,7 @@ local function build_appfilter_rule_detail(rule)
         rule_name = rule.name or "",
         mode = tonumber(rule.mode) or 1,
         user_mac = rule.user_mac or "",
+        mac_list = rule.mode == 2 and rule.mac_list or {},
         time_rules = rule.time_rules or {},
         category_ids = category_ids,
         category_stats = category_stats,
@@ -930,6 +983,7 @@ local function build_macfilter_rule_detail(rule, match_type)
         mode = tonumber(rule.mode) or 1,
         time_mode = tonumber(rule.time_mode) or TIME_MODE_RANGE,
         user_mac = rule.user_mac or "",
+        mac_list = rule.mode == 2 and (rule.mac_list or {}) or {},
         match_type = match_type or "time_range"
     }
     if detail.time_mode == TIME_MODE_DURATION then
@@ -1183,7 +1237,10 @@ local function process_appfilter_rules(current_info)
     
     for _, rule in ipairs(rules) do
         local time_match = is_time_in_range(rule.time_rules, current_info)
-        local should_active = (rule.enabled == 1) and time_match
+        local should_active = (rule.enabled == 1) and time_match and rule.users_valid
+        if not rule.users_valid then
+            log(string.format("AppFilter rule %d: invalid user scope, not activating", rule.id))
+        end
         local current_state = appfilter_rules_state[rule.id]
         local is_active = current_state and current_state.active or false
         
@@ -1191,11 +1248,7 @@ local function process_appfilter_rules(current_info)
             rule.id, rule.name, rule.enabled, tostring(time_match), tostring(should_active), tostring(is_active)))
         
         if should_active then
-            local mac_list = {}
-            if rule.mode == 2 and rule.user_mac and rule.user_mac ~= "" then
-                table.insert(mac_list, rule.user_mac)
-            elseif rule.mode == 1 then
-            end
+            local mac_list = rule.mode == 2 and rule.target_macs or {}
             
             local app_id_list = rule.app_ids or {}
             
@@ -1203,7 +1256,8 @@ local function process_appfilter_rules(current_info)
             if not current_state then
                 config_changed = true
             else
-                if #mac_list ~= (current_state.mac_list and #current_state.mac_list or 0) then
+                if rule.mode ~= current_state.mode or
+                    #mac_list ~= (current_state.mac_list and #current_state.mac_list or 0) then
                     config_changed = true
                 else
                     local old_mac_set = {}
@@ -1254,28 +1308,26 @@ local function process_appfilter_rules(current_info)
                     log(string.format("AppFilter rule %d (%s): activating", rule.id, rule.name))
                 end
                 
+                appfilter_rules_state[rule.id] = {active = false}
                 if create_appfilter_rule(rule.id) then
-                    if not appfilter_rules_state[rule.id] then
-                        appfilter_rules_state[rule.id] = {}
+                    local configured = set_appfilter_rule_mac_list(rule.id, mac_list) and
+                        set_appfilter_rule_app_id_list(rule.id, app_id_list) and
+                        set_appfilter_rule_filter_quic(rule.id, rule.filter_quic)
+                    if configured then
+                        appfilter_rules_state[rule.id] = {
+                            active = true,
+                            mac_list = mac_list,
+                            app_id_list = app_id_list,
+                            filter_quic = tonumber(rule.filter_quic) or 0,
+                            name = rule.name,
+                            mode = rule.mode,
+                            enabled = rule.enabled
+                        }
+                        log(string.format("AppFilter rule %d: activated successfully", rule.id))
+                    else
+                        local removed = delete_appfilter_rule(rule.id)
+                        log(string.format("AppFilter rule %d: configuration failed, cleanup=%s", rule.id, tostring(removed)))
                     end
-                    
-                    if set_appfilter_rule_mac_list(rule.id, mac_list) then
-                        appfilter_rules_state[rule.id].mac_list = mac_list
-                    end
-                    
-                    if set_appfilter_rule_app_id_list(rule.id, app_id_list) then
-                        appfilter_rules_state[rule.id].app_id_list = app_id_list
-                    end
-
-                    if set_appfilter_rule_filter_quic(rule.id, rule.filter_quic) then
-                        appfilter_rules_state[rule.id].filter_quic = tonumber(rule.filter_quic) or 0
-                    end
-                    
-                    appfilter_rules_state[rule.id].active = true
-                    appfilter_rules_state[rule.id].name = rule.name
-                    appfilter_rules_state[rule.id].mode = rule.mode
-                    appfilter_rules_state[rule.id].enabled = rule.enabled
-                    log(string.format("AppFilter rule %d: activated successfully", rule.id))
                 end
             else
                 log(string.format("AppFilter rule %d: no changes needed", rule.id))
@@ -1351,7 +1403,10 @@ local function process_macfilter_rules(current_info)
     local all_user_range_rule_details = {}
     
     for _, rule in ipairs(rules) do
-        if rule.enabled == 1 then
+        if not rule.users_valid then
+            log(string.format("MACFilter rule %d: invalid user scope, skipping", rule.id))
+        end
+        if rule.enabled == 1 and rule.users_valid then
             local time_mode = tonumber(rule.time_mode) or TIME_MODE_RANGE
             if time_mode == TIME_MODE_DURATION then
                 table.insert(duration_rules, rule)
@@ -1363,9 +1418,11 @@ local function process_macfilter_rules(current_info)
                     if rule.mode == 1 then
                         table.insert(all_user_rules, rule)
                         table.insert(all_user_range_rule_details, build_macfilter_rule_detail(rule, "time_range"))
-                    elseif rule.mode == 2 and rule.user_mac and rule.user_mac ~= "" then
-                        regular_mac_set[rule.user_mac] = true
-                        append_detail_for_mac(macfilter_detail_map, rule.user_mac, build_macfilter_rule_detail(rule, "time_range"))
+                    elseif rule.mode == 2 then
+                        for _, mac in ipairs(rule.target_macs) do
+                            regular_mac_set[mac] = true
+                            append_detail_for_mac(macfilter_detail_map, mac, build_macfilter_rule_detail(rule, "time_range"))
+                        end
                     end
                 end
             end
@@ -1417,8 +1474,10 @@ local function process_macfilter_rules(current_info)
                     for _, mac in ipairs(user_mac_list) do
                         table.insert(target_macs, mac)
                     end
-                elseif rule.mode == 2 and rule.user_mac and rule.user_mac ~= "" then
-                    table.insert(target_macs, rule.user_mac)
+                elseif rule.mode == 2 then
+                    for _, mac in ipairs(rule.target_macs) do
+                        table.insert(target_macs, mac)
+                    end
                 end
 
                 log(string.format("MACFilter duration rule %d (%s): mode=%d, target_macs=%d, duration_items=%d",
@@ -1487,8 +1546,10 @@ local function process_macfilter_rules(current_info)
                     for _, mac in ipairs(user_mac_list) do
                         table.insert(target_macs, mac)
                     end
-                elseif rule.mode == 2 and rule.user_mac and rule.user_mac ~= "" then
-                    table.insert(target_macs, rule.user_mac)
+                elseif rule.mode == 2 then
+                    for _, mac in ipairs(rule.target_macs) do
+                        table.insert(target_macs, mac)
+                    end
                 end
 
                 log(string.format("MACFilter flow rule %d (%s): mode=%d, target_macs=%d, flow_items=%d",

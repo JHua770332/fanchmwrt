@@ -144,6 +144,9 @@ typedef struct client_node
     int wireless_online;
     char hostname[MAX_HOSTNAME_SIZE];
     char nickname[MAX_NICKNAME_SIZE];
+    char brand[64];
+    char os[32];
+    char model[64];
     int online;
     int expire;
     u_int32_t offline_time;
@@ -165,7 +168,7 @@ typedef struct client_node
     daily_top_apps_stat_t daily_top_apps_stats; 
     struct json_object *daily_summary;
     struct list_head client; 
-
+    const char *oui_brand; /* Static fallback, independent of the kernel brand. */
 } client_node_t;
 
 struct app_visit_info

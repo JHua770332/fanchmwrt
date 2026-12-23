@@ -6563,25 +6563,185 @@ static void add_interface_traffic_point(unsigned long long up_bytes, unsigned lo
     LOG_DEBUG("add_interface_traffic_point: up_rate=%u B/s, down_rate=%u B/s\n", up_rate, down_rate);
 }
 
+static int netdev_exists(const char *ifname)
+{
+    FILE *fp = fopen("/proc/net/dev", "r");
+    if (!fp)
+        return 0;
+
+    char line[512];
+    int line_num = 0;
+    int found = 0;
+
+    while (fgets(line, sizeof(line), fp)) {
+        line_num++;
+        if (line_num <= 2)
+            continue;
+
+        char *colon = strchr(line, ':');
+        if (!colon)
+            continue;
+
+        int len = (int)(colon - line);
+        if (len <= 0 || len >= 32)
+            continue;
+
+        char iface[32] = {0};
+        memcpy(iface, line, len);
+        iface[len] = '\0';
+        str_trim(iface);
+
+        if (strcmp(iface, ifname) == 0) {
+            found = 1;
+            break;
+        }
+    }
+
+    fclose(fp);
+    return found;
+}
+
+static int get_default_route_device(char *device, size_t len)
+{
+    if (!device || len == 0)
+        return -1;
+
+    FILE *fp = fopen("/proc/net/route", "r");
+    if (!fp)
+        return -1;
+
+    char line[256];
+    int found = 0;
+    unsigned int best_metric = 0;
+    char best_iface[16] = {0};
+
+    while (fgets(line, sizeof(line), fp)) {
+        char iface[16] = {0};
+        char dest[16] = {0};
+        char gateway[16] = {0};
+        unsigned int flags = 0;
+        int refcnt = 0, use = 0;
+        unsigned int metric = 0;
+
+        if (sscanf(line, "%15s %15s %15s %x %d %d %u",
+                   iface, dest, gateway, &flags, &refcnt, &use, &metric) < 7)
+            continue;
+
+        if (strcmp(iface, "Iface") == 0 || strcmp(dest, "00000000") != 0)
+            continue;
+        if ((flags & 0x1) == 0)   /* RTF_UP */
+            continue;
+
+        if (!found || metric < best_metric) {
+            found = 1;
+            best_metric = metric;
+            strncpy(best_iface, iface, sizeof(best_iface) - 1);
+        }
+    }
+
+    fclose(fp);
+
+    if (!found || strlen(best_iface) == 0)
+        return -1;
+
+    strncpy(device, best_iface, len - 1);
+    device[len - 1] = '\0';
+    return 0;
+}
+
+static int is_default_route_device(const char *ifname)
+{
+    char def[16] = {0};
+    if (get_default_route_device(def, sizeof(def)) != 0)
+        return 0;
+    return strcmp(def, ifname) == 0;
+}
+
+/* 是否为上行/拨号口命名 (wan / wwanN / pppoe-* / usb* 等), 这类接口的监控值允许自动跟随默认路由 */
+static int is_uplink_ifname(const char *ifname)
+{
+    static const char *const prefixes[] = { "wan", "wwan", "pppoe", "ppp", "usb", NULL };
+    int i;
+
+    if (!ifname || !ifname[0])
+        return 0;
+    for (i = 0; prefixes[i]; i++) {
+        if (strncmp(ifname, prefixes[i], strlen(prefixes[i])) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void reset_interface_traffic_history(void)
+{
+    interface_traffic_node_t *node = NULL;
+    interface_traffic_node_t *tmp = NULL;
+
+    list_for_each_entry_safe(node, tmp, &interface_traffic_list, list) {
+        list_del(&node->list);
+        free(node);
+    }
+    interface_traffic_count = 0;
+    last_up_bytes = 0;
+    last_down_bytes = 0;
+    last_traffic_time = 0;
+}
+
 void check_and_update_monitor_device(void) {    
     char monitor_device[64] = {0};
     char wan_device_name[16] = {0};
+    char target[16] = {0};
+    int need_commit = 0;
 
-    monitor_device[0] = '\0';
     struct uci_context *uci_ctx = uci_alloc_context();
     if (!uci_ctx)
         return;
     
     int ret = fwx_uci_get_value(uci_ctx, "fwx.dashboard.monitor_device", monitor_device, sizeof(monitor_device));
     if (ret == 0 && strlen(monitor_device) > 0) {
-        strncpy(g_interface_name, monitor_device, sizeof(g_interface_name) - 1);
+        strncpy(target, monitor_device, sizeof(target) - 1);
     }
-    else{
-        if (get_interface_device("wan", wan_device_name, sizeof(wan_device_name)) == 0 && strlen(wan_device_name) > 0) {
-            strncpy(g_interface_name, wan_device_name, sizeof(g_interface_name) - 1);
-        } else {
-            strcpy(g_interface_name, "br-lan");
+    else {
+        /* 未配置: 自动跟随当前默认路由出口, 无默认路由时退回 wan 设备 / br-lan */
+        if (get_default_route_device(target, sizeof(target)) != 0) {
+            if (get_interface_device("wan", wan_device_name, sizeof(wan_device_name)) == 0 && strlen(wan_device_name) > 0) {
+                strncpy(target, wan_device_name, sizeof(target) - 1);
+            } else {
+                strcpy(target, "br-lan");
+            }
         }
+        need_commit = 1;
+    }
+
+    if (strlen(target) > 0) {
+        if (!netdev_exists(target)) {
+            /* 拨号口 (wan / wwanN) 暂时不存在 (重拨/掉线) 时不改配置, 等它恢复;
+               其它不存在的设备 (如旧配置/别的板子) 回退到 br-lan */
+            if (!is_uplink_ifname(target)) {
+                LOG_WARN("monitor_device '%s' not found in /proc/net/dev, fallback to 'br-lan'\n", target);
+                strcpy(target, "br-lan");
+                need_commit = 1;
+            }
+        } else if (is_uplink_ifname(target) && !is_default_route_device(target)) {
+            /* 旧默认值 'wan' 或拨号口 wwanN 不是当前默认路由出口 (如 QModem 拨号走 wwan0) 时,
+               自动跟随默认路由出口; 用户手动选择的其它设备 (br-lan / lanN / 无线口等) 保持不动 */
+            char def[16] = {0};
+            if (get_default_route_device(def, sizeof(def)) == 0 && strcmp(def, target) != 0) {
+                LOG_WARN("monitor_device '%s' is not the default route egress, follow '%s'\n", target, def);
+                strncpy(target, def, sizeof(target) - 1);
+                need_commit = 1;
+            }
+        }
+    }
+
+    if (strlen(target) > 0 && strcmp(target, g_interface_name) != 0) {
+        strncpy(g_interface_name, target, sizeof(g_interface_name) - 1);
+        g_interface_name[sizeof(g_interface_name) - 1] = '\0';
+        reset_interface_traffic_history();
+        LOG_INFO("monitor device set to '%s'\n", g_interface_name);
+    }
+
+    if (need_commit && strlen(g_interface_name) > 0) {
         fwx_uci_set_value(uci_ctx, "fwx.dashboard.monitor_device", g_interface_name);
         fwx_uci_commit(uci_ctx, "fwx");
     }
@@ -6590,8 +6750,11 @@ void check_and_update_monitor_device(void) {
 
 
 void collect_interface_traffic_rate(void) {
+    static int recheck_tick = 0;
     unsigned long long up_bytes = 0, down_bytes = 0;
-    if (strlen(g_interface_name) == 0){
+
+    recheck_tick++;
+    if (strlen(g_interface_name) == 0 || (recheck_tick % 5) == 0) {
         check_and_update_monitor_device();
         if (strlen(g_interface_name) == 0) {
             return;

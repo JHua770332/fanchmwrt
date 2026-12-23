@@ -177,6 +177,13 @@ jobs:
           grep -q 'get_interface_list' "$NETCTL"
           grep -q 'get_wireless_interface_list' "$WIRCTL"
           echo "fwxd 1.0.6 / fwx 1.0.6 接口管理/无线接口 API 检查通过"
+          # ===== 仪表盘实时流量不刷新: 监控接口自动跟随默认路由出口 (wan -> wwan0) =====
+          grep -q 'get_default_route_device' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q 'is_uplink_ifname' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q 'reset_interface_traffic_history' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q '/proc/net/route' package/fcm/fwxd/src/fwx_ubus.c
+          grep -q 'fwx.dashboard.monitor_device' package/fcm/fwxd/src/fwx_ubus.c
+          echo "仪表盘实时流量监控接口自动跟随检查通过"
           # 主题: 服务选项图标/映射与版本号样式
           test -s package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/fanchmwrt/icons/fwx_services.svg
           grep -q "fwx_services" package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/resources/menu-fanchmwrt.js
@@ -327,6 +334,7 @@ jobs:
             - **接口管理 / 无线接口 加载失败**: 根因是 feeds 里的 LuCI 页面已升级到新版 (调用 `get_interface_list` / `get_wireless_interface_list` 等新 API), 但固件里的 `fwxd` 仍是 1.0.5 (旧 API), 返回 `code=4000 API not found`。本次将 `fwxd` 升级到 1.0.6 (新增接口管理/设备管理/DHCP/IPv6/无线接口/无线射频/ACL/客户端品牌识别等 27 个新 API), 并将内核模块 `kmod-fwx` 同步到 1.0.6 (新增 `/proc/net/af_client_identity`、多 LAN 接口支持、`fwx_is_lan_device` 等); 同时重新移植了 WiFi 温度 hwmon 读取补丁
             - **FM150-AE 联网慢**: 修复模组上电后要等约 2~3 分钟才能上网 — 根因是默认 `pdp_type=ipv4v6` 让 quectel-CM-M 在 IPv4 拨通后又发 IPv6 WDS 请求, FM150-AE 固件不响应导致卡满 120s 超时才配地址。现在 FM150-AE 默认 IPv4 单栈 (`pdp_type=ip`), 旧配置自动迁移, 拨号脚本运行时也会兜底; 其他模组 (RM500U-CN 等) 仍保持 ipv4v6 不变
             - **仪表盘"联网状态" 404**: 仪表盘卡片链接从已废弃的 `admin/fwx_network/<lan|wan>` 改为 `admin/fwx_network/interfaces` (接口管理页)
+            - **仪表盘"实时流量"不动**: 根因是旧配置 `fwx.dashboard.monitor_device='wan'` 指向未拨号的物理 WAN 口 (rx=0), 而真实出口是 QModem 拨号生成的 `wwan0` (默认路由 `dev wwan0 metric 11`), fwxd 一直在统计 `wan` 的 0 流量。现在 fwxd 会自动校验并跟随当前默认路由出口 (`wan`/`wwanN`/`pppoe-*` 等上行口非默认路由时自动切换并写回 UCI), 切换时清空历史采样点; 未配置时也优先取默认路由出口
             - **配置修复**: 修正 `use_ubus` 被写成带引号脏值 (`''\''1'\''`) 的问题, 并自动迁移旧配置
 
             ### 本次更新

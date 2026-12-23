@@ -1,12 +1,7 @@
 <%#
  ZX7981PM 服务选项 (一级菜单 admin/fwx_services，位于「高级设置」之上)
 
- 语义参考 Mwrt-c2000max 的“服务选项 = 已安装插件的服务页集合”:
-   - 列出设备上已安装的 LuCI 插件包 (luci-app-*) 及其在 LuCI 里注册的菜单入口
-     (例如 passwall → Pass Wall, upnp → UPnP IGD & PCP, ddns → Dynamic DNS)
-   - 点击卡片进入该插件自己的 LuCI 页面；安装/卸载插件后刷新本页即可看到变化
-   - 未解锁的插件 (passwall/openclash 等需 /etc/config/Outofnetwork 以 ok 开头) 标灰并给出提示
-   - 页面自带令牌与深浅色变量, 不依赖主题变量; 数据来自 admin/fwx_services/list
+ 数据来自本机安装清单和当前会话的 LuCI 菜单。
 -%>
 <%+header%>
 <style>
@@ -78,7 +73,7 @@ html[data-darkmode="true"] #svc{--fg:#e7e9f3;--mu:rgba(231,233,243,.64);--fa:rgb
     <span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="10" cy="17" r="1.5" fill="currentColor" stroke="none"/></svg></span>
     <div class="t">
       <h1 class="h">服务选项</h1>
-      <p>这里列出设备上已安装的 LuCI 插件包（如 PassWall、UPnP、DDNS 等）及其注册的菜单入口，点击即进入插件自己的页面。在「系统 → 软件」中安装或卸载插件后，刷新本页即可看到变化。</p>
+      <p>点击卡片打开插件。安装或卸载插件后，点击刷新重新读取菜单。</p>
     </div>
     <div class="ctl">
       <span class="chip" id="svc-stat">读取中…</span>
@@ -92,17 +87,19 @@ html[data-darkmode="true"] #svc{--fg:#e7e9f3;--mu:rgba(231,233,243,.64);--fa:rgb
     <div class="btns">
       <span class="msg" id="svc-msg"></span>
       <span class="sp" style="flex:1"></span>
-      <a class="btn ghost sm" href="<%=url('admin/system/package-manager')%>"><%:Manage Packages%></a>
+      <a class="btn ghost sm" href="<%=url('admin/system/package-manager')%>">管理软件包</a>
       <button type="button" class="btn ghost sm" id="svc-refresh2">刷新列表</button>
     </div>
   </section>
 
-  <div class="note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span>插件页面来自各插件包自带的菜单定义（<code>/usr/share/luci/menu.d/*.json</code> 或 <code>controller/*.lua</code> 的 entry 注册）。PassWall / OpenClash 等代理插件需先在对应解锁入口完成认证（<code>/etc/config/Outofnetwork</code> 以 <code>ok</code> 开头）后菜单才会出现，未解锁的插件会标为“未解锁”。</span></div>
+  <div class="note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span>安装 PassWall2 时，请在「管理软件包」中更新列表，在「可用」中搜索 <code>luci-app-passwall2</code>。安装后若看不到入口，请重新登录，并确认插件没有隐藏菜单。</span></div>
 </div>
 
 <script>
 (function () {
   var LIST_URL = '<%=url("admin/fwx_services/list")%>';
+  var MENU_URL = '<%=url("admin/menu")%>';
+  var ROOT_URL = '<%=url("admin")%>';
   var $ = function (i) { return document.getElementById(i); };
   var busy = false;
 
@@ -135,16 +132,11 @@ html[data-darkmode="true"] #svc{--fg:#e7e9f3;--mu:rgba(231,233,243,.64);--fa:rgb
     if (p.locked === 1) cls += ' locked';
     else if (!p.url) cls += ' plain';
     var tag = (p.url && p.locked !== 1) ? 'a' : 'div';
-    var href = '';
-    if (tag === 'a') {
-      var parts = String(p.url || '').split('/').filter(Boolean);
-      try { href = L.url.apply(L, parts); } catch (e) { href = '/' + parts.join('/'); }
-    }
-    var attrs = (tag === 'a') ? ' href="' + esc(href) + '"' : '';
+    var attrs = tag === 'a' ? ' href="' + esc(p.url) + '"' : '';
     var badge = '';
     if (p.locked === 1) badge = '<span class="lk lock">未解锁</span>';
     else if (p.url) badge = '<span class="lk open">进入插件页面</span>';
-    else badge = '<span class="lk none">无独立页面</span>';
+    else badge = '<span class="lk none">暂无可用入口</span>';
     var desc = p.desc || '';
     return '<' + tag + ' class="' + cls + '"' + attrs + ' data-pkg="' + esc(p.pkg) + '">' +
       '<span class="ic" aria-hidden="true">' + esc(shortName(p.pkg)) + '</span>' +
@@ -168,7 +160,7 @@ html[data-darkmode="true"] #svc{--fg:#e7e9f3;--mu:rgba(231,233,243,.64);--fa:rgb
     }
     var html = '';
     if (!list.length) {
-      html = '<section class="card"><div class="empty">未发现已安装的 LuCI 插件包。可在「系统 → 软件」中安装插件后刷新本页。</div></section>';
+      html = '<section class="card"><div class="empty">未发现已安装的 LuCI 插件包。可在「管理软件包」中安装插件后刷新本页。</div></section>';
     } else {
       var withUrl = [], plain = [], lock = [];
       for (var j = 0; j < list.length; j++) {
@@ -190,7 +182,7 @@ html[data-darkmode="true"] #svc{--fg:#e7e9f3;--mu:rgba(231,233,243,.64);--fa:rgb
         html += '</div></section>';
       }
       if (plain.length) {
-        html += '<section class="card"><div class="sec-t"><span>其他已安装包</span><em>无独立菜单入口（库或仅配置页）</em>' +
+        html += '<section class="card"><div class="sec-t"><span>其他已安装包</span><em>菜单隐藏、权限不足或无独立页面</em>' +
           '<span class="cnt">' + plain.length + ' 个</span></div><div class="grid">';
         for (var q = 0; q < plain.length; q++) html += cardHtml(plain[q]);
         html += '</div></section>';
@@ -207,22 +199,77 @@ html[data-darkmode="true"] #svc{--fg:#e7e9f3;--mu:rgba(231,233,243,.64);--fa:rgb
     $('svc-list').innerHTML = '<section class="card"><div class="grid">' + h + '</div></section>';
   }
 
-  function refresh() {
+  // 与 LuCI 侧栏使用同一棵已检查权限的菜单树。保留 alias 和 firstchild 的完整路径。
+  function mergeMenu(packages, admin) {
+    var byId = new Map(packages.map(function (p) { return [p.pkg, p]; }));
+    function visible(node) {
+      if (!node.satisfied || !node.title || !node.action || node.action.post === true) return false;
+      return node.action.type !== 'firstchild' || Object.values(node.children || {}).some(function (c) {
+        return !c.firstchild_ineligible && visible(c);
+      });
+    }
+    function visit(node, path) {
+      Object.keys(node.children || {}).forEach(function (key) {
+        var child = node.children[key];
+        if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(key) || !visible(child)) return;
+        var parts = path.concat(key);
+        var service = parts.length === 2 && parts[0] === 'services';
+        var acl = (child.depends && child.depends.acl) || [];
+        var ids = acl.filter(function (id) { return /^luci-app-/.test(id); });
+        var id = ids.find(function (id) { return byId.has(id); }) || ids[0] || 'luci-app-' + key;
+        if (/^luci-app-(fwx-|qmodem|package-manager$)/.test(id)) return;
+        var p = byId.get(id);
+        if (!p && service) {
+          p = { pkg: id, name: id.slice(9) };
+          byId.set(id, p);
+        }
+        if (p && (!p.url || (service && !p.service))) {
+          p.title = typeof window._ === 'function' ? window._(child.title) : child.title;
+          p.url = ROOT_URL + '/' + parts.join('/');
+          p.order = child.order == null ? 9999 : child.order;
+          p.service = service;
+          p.locked = 0;
+        }
+        if (!p) visit(child, parts);
+      });
+    }
+    visit(admin, []);
+    return Array.from(byId.values()).sort(function (a, b) {
+      return (a.order == null ? 9999 : a.order) - (b.order == null ? 9999 : b.order)
+        || a.pkg.localeCompare(b.pkg);
+    });
+  }
+
+  function load(url) {
+    return new Promise(function (resolve) {
+      var x = new XMLHttpRequest();
+      x.open('GET', url + '?_=' + Date.now(), true);
+      x.timeout = 12000;
+      x.responseType = 'json';
+      x.onloadend = function () { resolve(x.status === 200 ? x.response : null); };
+      x.send(null);
+    });
+  }
+
+  async function refresh() {
     if (busy) return;
     busy = true;
-    var x = new XMLHttpRequest();
-    x.open('GET', LIST_URL + '?_=' + Date.now(), true);
-    x.timeout = 12000;
-    x.onload = function () {
+    sayStat('读取中…');
+    try {
+      var results = await Promise.all([load(LIST_URL), load(MENU_URL)]);
+      var data = results[0], tree = results[1];
+      var admin = tree && tree.children && tree.children.admin;
+      if (!admin || !admin.children) throw new Error('menu');
+      var plugins = mergeMenu(data && data.ok && Array.isArray(data.plugins) ? data.plugins : [], admin);
+      render({ plugins: plugins });
+      if (!data || !data.ok) say('安装清单读取失败，仅显示服务菜单。', 'err');
+    } catch (e) {
+      $('svc-list').textContent = '';
+      say('无法读取菜单，请刷新或重新登录。', 'err');
+      sayStat('读取失败', 'err');
+    } finally {
       busy = false;
-      var j = null;
-      try { j = JSON.parse(x.responseText); } catch (e) {}
-      if (j && j.ok && j.plugins) { render(j); }
-      else { say('读取插件列表失败', 'err'); sayStat('读取失败', 'err'); }
-    };
-    x.onerror = function () { busy = false; say('读取插件列表失败', 'err'); sayStat('读取失败', 'err'); };
-    x.ontimeout = function () { busy = false; say('读取插件列表超时', 'err'); sayStat('读取失败', 'err'); };
-    x.send(null);
+    }
   }
 
   $('svc-refresh').addEventListener('click', refresh);

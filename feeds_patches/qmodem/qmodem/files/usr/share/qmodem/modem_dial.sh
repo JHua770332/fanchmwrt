@@ -140,6 +140,21 @@ update_config()
     vendor="$manufacturer"
     config_get platform $modem_config platform
     config_get use_ubus $modem_config use_ubus
+    # 兼容历史脏值: 旧版 uci-defaults 曾把 use_ubus 写成 "'1'" (值里带单引号),
+    # 直接比较会判为未启用; 这里去掉引号再参与判断。
+    use_ubus=$(printf '%s' "$use_ubus" | tr -d "'\"")
+    # FM150-AE 固件对 IPv6 WDS 请求 (QMUX_TYPE_WDS_IPV6) 不响应:
+    # 若旧配置仍为 ipv4v6, quectel-CM-M -4 -6 在 IPv4 拨通后要卡满 120s
+    # IPv6 超时才会配地址 (表现为"联网很慢"), 这里对 fm150* 强制降为 IPv4 单栈。
+    _dial_modem_name=$(uci -q get qmodem.$modem_config.name)
+    case "$_dial_modem_name" in
+        fm150*)
+            case "$pdp_type" in
+                ""|ipv4v6) pdp_type="ip" ;;
+            esac
+            ;;
+    esac
+
     config_get force_set_apn $modem_config force_set_apn
     config_get pdp_index $modem_config pdp_index
     [ -n "$pdp_index" ] && userset_pdp_index="1" || userset_pdp_index="0"

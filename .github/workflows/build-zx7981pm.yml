@@ -172,11 +172,23 @@ jobs:
           grep -q "qmodem_ubus_flag" "$QM/files/usr/share/qmodem/modem_util.sh"
           grep -q 'local vendor="${vendor:-$manufacturer}"' "$QM/files/usr/share/qmodem/modem_util.sh"
           grep -q 'GTDUALSIM:[ ]*' "$QM/files/usr/share/qmodem/modem_util.sh"
-          grep -q 'use_ubus="1"' "$QM/files/usr/share/qmodem/modem_scan.sh"
+          grep -q 'use_ubus=1' "$QM/files/usr/share/qmodem/modem_scan.sh"
+          if grep -q 'use_ubus="1"' "$QM/files/usr/share/qmodem/modem_scan.sh"; then
+            echo "modem_scan.sh 仍把 use_ubus 写成带引号的值 (会落成脏值)"; exit 1
+          fi
           grep -q 'use_ubus' "$QM/files/usr/share/qmodem/modem_dial.sh"
           grep -q 'tr -cd .0-9A-Za-z.' "$QM/files/usr/share/qmodem/vendor/fibocom.sh"
           grep -q "apn auto by imsi" "$QM/files/usr/share/qmodem/modem_dial.sh"
           grep -q "_qm_use_ubus" "$BF/etc/uci-defaults/99_zx7981pm_qmodem"
+          # ===== FM150-AE 联网慢修复 (IPv6 WDS 120s 超时) / 仪表盘联网状态 404 修复 =====
+          grep -q 'fm150\*) default_pdp_type="ip"' "$QM/files/usr/share/qmodem/modem_scan.sh"
+          grep -q '_dial_modem_name' "$QM/files/usr/share/qmodem/modem_dial.sh"
+          grep -q '_qm_pdp_type' "$BF/etc/uci-defaults/99_zx7981pm_qmodem"
+          grep -qF 'use_ubus=$(printf' "$QM/files/usr/share/qmodem/modem_dial.sh"
+          grep -q "admin/fwx_network/interfaces" "$f"
+          if grep -q "admin/fwx_network/' .. network_setting" "$f"; then
+            echo "dashboard 仍存在已失效的 admin/fwx_network/<lan|wan> 链接"; exit 1
+          fi
           echo "FM150-AE 适配补丁检查通过"
 
       - name: Build firmware
@@ -267,7 +279,12 @@ jobs:
 
             适配 MediaTek MT7981B 5G CPE 路由器, 基于 FanchmWrt (OpenWrt)。
 
-            **固件版本**: `JHWRT261221-1.0.1` (2026-12-21)
+            **固件版本**: `JHWRT261221-1.0.1` (2026-12-23)
+
+            ### 修复 (2026-12-23)
+            - **FM150-AE 联网慢**: 修复模组上电后要等约 2~3 分钟才能上网 — 根因是默认 `pdp_type=ipv4v6` 让 quectel-CM-M 在 IPv4 拨通后又发 IPv6 WDS 请求, FM150-AE 固件不响应导致卡满 120s 超时才配地址。现在 FM150-AE 默认 IPv4 单栈 (`pdp_type=ip`), 旧配置自动迁移, 拨号脚本运行时也会兜底; 其他模组 (RM500U-CN 等) 仍保持 ipv4v6 不变
+            - **仪表盘"联网状态" 404**: 仪表盘卡片链接从已废弃的 `admin/fwx_network/<lan|wan>` 改为 `admin/fwx_network/interfaces` (接口管理页)
+            - **配置修复**: 修正 `use_ubus` 被写成带引号脏值 (`''\''1'\''`) 的问题, 并自动迁移旧配置
 
             ### 本次更新
             - **网络拓扑** (参考 Mwrt-c2000max): 网络设置 → 网络拓扑 为参考固件同款全屏拓扑覆盖层 — 本机 / 5G 基站 / 5G 模组 / 上游出口 / 下挂有线·无线终端节点与详情面板, 3 秒轮询, 深浅色自适应

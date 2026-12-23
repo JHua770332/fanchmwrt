@@ -26,12 +26,33 @@ uci -q commit qmodem
 #   模组页面显示 "SIM 错误，错误代码：miss" (FM150-AE 真机复现)。
 #   这里给已存在的 modem-device 段补上 use_ubus=1 (已设为 0 的保留用户选择)。
 _qm_use_ubus() {
-	local sec="$1"
-	[ "$(uci -q get "qmodem.$sec.use_ubus")" = "0" ] && return 0
-	uci -q set "qmodem.$sec.use_ubus='1'"
+	local sec="$1" raw cur
+	raw=$(uci -q get "qmodem.$sec.use_ubus")
+	# 旧版这里写成 use_ubus='1' (把单引号也写进值里), uci 存成 ''\''1'\'' 这类脏值;
+	# 先去掉引号归一化, 再按规范值写回, 避免 [ "$use_ubus" = "1" ] 判断失效。
+	cur=$(printf '%s' "$raw" | tr -d "'\"")
+	if [ "$cur" = "0" ]; then
+		[ "$raw" = "0" ] || uci -q set "qmodem.$sec.use_ubus=0"
+		return 0
+	fi
+	uci -q set "qmodem.$sec.use_ubus=1"
 }
 config_load qmodem
 config_foreach _qm_use_ubus modem-device
+# FM150-AE 固件对 IPv6 WDS (QMUX_TYPE_WDS_IPV6) 请求不响应: pdp_type=ipv4v6 时
+# quectel-CM-M -4 -6 在 IPv4 拨通后卡满 120s IPv6 超时才配地址 (联网很慢),
+# 且随后每 60s NO_EFFECT 重试。旧配置迁移为 IPv4 单栈 ip。
+_qm_pdp_type() {
+	local sec="$1" name pdp
+	name=$(uci -q get "qmodem.$sec.name")
+	case "$name" in
+		fm150*)
+			pdp=$(uci -q get "qmodem.$sec.pdp_type")
+			[ "$pdp" = "ipv4v6" ] && uci -q set "qmodem.$sec.pdp_type=ip"
+			;;
+	esac
+}
+config_foreach _qm_pdp_type modem-device
 uci -q commit qmodem
 
 # 旧固件生成的 /etc/config/system 里 system.5gpower.value='0',

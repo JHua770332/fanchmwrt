@@ -1,9 +1,6 @@
-<link rel="stylesheet" href="<%=resource%>/css/common.css">
-<%
-    local network_setting = require("luci.model.uci").cursor():get("fwx", "network", "work_mode") == "1" and "lan" or "wan"
-%>
-<script src="<%=resource%>/jquery-3.7.1.min.js"></script>
-<script src="<%=resource%>/echarts.min.js"></script>
+<link rel="stylesheet" href="<%=resource%>/css/common.css?v=1.0.1">
+<script src="<%=resource%>/jquery-3.7.1.min.js?v=1.0.1"></script>
+<script src="<%=resource%>/echarts.min.js?v=1.0.1"></script>
 
 <style>
     :root {
@@ -1445,7 +1442,7 @@
 <div class="dash">
     <div>
         <div class="top-stats">
-            <a class="mini" href="<%=url('admin/fwx_network/' .. network_setting)%>">
+            <a class="mini" href="<%=url('admin/fwx_network/interfaces')%>">
                 <div class="stat-head">
                     <span class="stat-label"><%:Internet Status%></span>
                     <span class="stat-icon icon-sphere" aria-hidden="true"></span>

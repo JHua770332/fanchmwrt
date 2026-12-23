@@ -493,7 +493,13 @@ add()
         uci -q del qmodem.$section_name.ports
         uci -q set qmodem.$section_name.state="enabled"
         # 旧配置未设 use_ubus 时补上默认值 (AT 走 ubus-at-daemon, 避免直连串口冲突挂死)
-        [ -z "$(uci -q get qmodem.$section_name.use_ubus)" ] && uci -q set qmodem.$section_name.use_ubus="1"
+        [ -z "$(uci -q get qmodem.$section_name.use_ubus)" ] && uci -q set qmodem.$section_name.use_ubus=1
+        # 旧配置若仍为 ipv4v6 的 fm150*, 重扫时顺带迁移为 IPv4 单栈 (避免 IPv6 120s 超时)
+        case "$(uci -q get qmodem.$section_name.name)" in
+            fm150*)
+                [ "$(uci -q get qmodem.$section_name.pdp_type)" = "ipv4v6" ] && uci -q set qmodem.$section_name.pdp_type=ip
+                ;;
+        esac
     else
     
     #aqcuire lock
@@ -515,16 +521,26 @@ add()
     #release lock
         metric=$(($modem_count+10))
         [ -n "$default_metric" ] && metric=$default_metric
+        # FM150-AE 默认 IPv4 单栈 (pdp_type=ip):
+        #   FM150-AE 固件对 IPv6 WDS 请求 (QMUX_TYPE_WDS_IPV6, 0x11) 不响应,
+        #   quectel-CM-M -4 -6 时 IPv4 已拿到地址, 但紧接着的 IPv6
+        #   requestSetupDataCall 会卡满 120s 超时 (err=110), 之后才配 IP/路由,
+        #   导致 wwan0 延迟约 2 分钟才 ifup, 且随后每 60s NO_EFFECT 重试。
+        #   改为 ip 后 quectel-CM-M 只带 -4, IPv4 拨通即配地址 (秒级上网)。
+        default_pdp_type="ipv4v6"
+        case "$modem_name" in
+            fm150*) default_pdp_type="ip" ;;
+        esac
         uci -q batch << EOF
 set qmodem.$section_name.path="$modem_path"
 set qmodem.$section_name.data_interface="$slot_type"
 set qmodem.$section_name.enable_dial="1"
 set qmodem.$section_name.soft_reboot="1"
 set qmodem.$section_name.extend_prefix="1"
-set qmodem.$section_name.pdp_type="ipv4v6"
+set qmodem.$section_name.pdp_type="$default_pdp_type"
 set qmodem.$section_name.state="enabled"
 set qmodem.$section_name.metric=$metric
-set qmodem.$section_name.use_ubus="1"
+set qmodem.$section_name.use_ubus=1
 EOF
     fi
     uci -q batch <<EOF

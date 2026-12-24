@@ -36,7 +36,35 @@ return baseclass.extend({
 		return _(child.title);
 	},
 	__init__() {
+		this.serviceView = this.initServiceView();
 		ui.menu.load().then(L.bind(this.render, this));
+	},
+
+	// 卡片和标签使用片段标记，插件仍收到原来的 LuCI 路径和表单参数。
+	// 插件自己生成的编辑链接、保存后重定向不带标记，仅在本标签页内沿用同一插件的模式。
+	initServiceView() {
+		const path = L.env.dispatchpath;
+		const root = path[0] === 'admin' && path.length >= 3 ? path.slice(0, 3).join('/') : null;
+		const key = 'fwx-service-root';
+		const marked = window.location.hash === '#fwx-service';
+		const previous = sessionStorage.getItem(key);
+		const active = !!root && (marked || previous === root);
+		if (active && previous !== root)
+			ui.menu.flushCache();
+
+		const remember = () => {
+			if (active)
+				sessionStorage.setItem(key, root);
+			else
+				sessionStorage.removeItem(key);
+		};
+		remember();
+		// 前进/后退可能直接恢复缓存页面，届时不会再次执行 __init__。
+		window.addEventListener('pageshow', (event) => {
+			if (event.persisted)
+				remember();
+		});
+		return active;
 	},
 
 	render(tree) {
@@ -45,8 +73,9 @@ return baseclass.extend({
 		this.renderBreadcrumb(tree);
 		this.setup_mobile_menu();
 		this.setup_content_scrollbar();
-		const category = L.env.dispatchpath[1]
-			? (this.getMenuCategory(L.env.dispatchpath[1]) === 'menu-item-basic' ? 'basic' : 'advanced')
+		const section = this.serviceView ? 'fwx_services' : L.env.dispatchpath[1];
+		const category = section
+			? (this.getMenuCategory(section) === 'menu-item-basic' ? 'basic' : 'advanced')
 			: localStorage.getItem('luci-menu-category') || 'basic';
 		this.switchCategory(category);
 
@@ -254,11 +283,9 @@ return baseclass.extend({
 
 		const breadcrumbItems = [];
 		let currentNode = tree;
-		let currentPath = '';
 
 		for (let i = 0; i < L.env.dispatchpath.length && currentNode; i++) {
 			const pathSegment = L.env.dispatchpath[i];
-			currentPath += (currentPath ? '/' : '') + pathSegment;
 			
 			if (currentNode.children && currentNode.children[pathSegment]) {
 				currentNode = currentNode.children[pathSegment];
@@ -270,7 +297,11 @@ return baseclass.extend({
 						])
 					]);
 					breadcrumbItems.push(homeItem);
-				} else {
+				} else if (this.serviceView && i === 1) {
+					breadcrumbItems.push(E('li', {}, [
+						E('a', { 'href': L.url('admin', 'fwx_services') }, ['服务选项'])
+					]));
+				} else if (currentNode.title) {
 					const breadcrumbItem = E('li', {}, [
 						E('span', {}, [this.menuTitle(currentNode)])
 					]);
@@ -341,8 +372,9 @@ return baseclass.extend({
 			const activeClass = isActive ? ' active' : '';
 			const className = 'tabmenu-item-%s %s'.format(child.name, activeClass);
 
+			const href = L.url(url, child.name) + (this.serviceView ? '#fwx-service' : '');
 			ul.appendChild(E('li', { 'class': className }, [
-				E('a', { 'href': L.url(url, child.name) }, [ this.menuTitle(child) ] )]));
+				E('a', { 'href': href }, [ this.menuTitle(child) ] )]));
 
 			if (isActive)
 				activeNode = child;
@@ -368,7 +400,9 @@ return baseclass.extend({
 		ui.menu.getChildren(tree).forEach((child) => {
 			const submenu = this.renderMainMenu(child, url + '/' + child.name, level + 1);
 			const has_submenu = level === 0 && submenu.children.length > 0;
-			const is_active = L.env.dispatchpath[level + 1] === child.name && L.env.dispatchpath[level] === tree.name;
+			const is_active = this.serviceView
+				? level === 0 && child.name === 'fwx_services'
+				: L.env.dispatchpath[level + 1] === child.name && L.env.dispatchpath[level] === tree.name;
 			const classes = level === 0 ? [this.getMenuCategory(child.name)] : [];
 			if (has_submenu) classes.push('dropdown');
 			if (is_active) {

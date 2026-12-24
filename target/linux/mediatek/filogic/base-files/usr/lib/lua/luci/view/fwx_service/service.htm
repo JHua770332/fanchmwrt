@@ -73,7 +73,7 @@ html[data-darkmode="true"] #svc{--fg:#e7e9f3;--mu:rgba(231,233,243,.64);--fa:rgb
     <span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="1.5" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="10" cy="17" r="1.5" fill="currentColor" stroke="none"/></svg></span>
     <div class="t">
       <h1 class="h">服务选项</h1>
-      <p>点击卡片打开插件。安装或卸载插件后，点击刷新重新读取菜单。</p>
+      <p>点击卡片，在普通模式下打开插件设置。安装或卸载插件后，点击刷新重新读取菜单。</p>
     </div>
     <div class="ctl">
       <span class="chip" id="svc-stat">读取中…</span>
@@ -225,7 +225,7 @@ html[data-darkmode="true"] #svc{--fg:#e7e9f3;--mu:rgba(231,233,243,.64);--fa:rgb
         }
         if (p && (!p.url || (service && !p.service))) {
           p.title = typeof window._ === 'function' ? window._(child.title) : child.title;
-          p.url = ROOT_URL + '/' + parts.join('/');
+          p.url = ROOT_URL + '/' + parts.join('/') + '#fwx-service';
           p.order = child.order == null ? 9999 : child.order;
           p.service = service;
           p.locked = 0;

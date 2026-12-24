@@ -393,11 +393,8 @@
     $('#sim-imei').text(s.imei || '--');
     $('#sim-imsi').text(s.imsi || '--');
     $('#sim-rat').text(s.rat || '--');
-    var bandTxt = '--';
-    if (s.band) bandTxt = 'n' + s.band;
-    if (s.bw) bandTxt += (bandTxt === '--' ? '' : ' · ') + s.bw + ' MHz';
-    if (bandTxt === 'n') bandTxt = '--';
-    $('#sim-band').text(bandTxt);
+    var band = s.band ? (s.rat === 'LTE' ? 'B' : 'n') + s.band : '--';
+    $('#sim-band').text(s.band || s.bw ? band + ' / ' + (s.bw ? s.bw + ' MHz' : '--') : '--');
     var cellTxt = '--';
     if (s.arfcn || s.pci) cellTxt = 'ARFCN ' + (s.arfcn || '--') + ' / PCI ' + (s.pci || '--');
     $('#sim-cell').text(cellTxt);

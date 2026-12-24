@@ -7,6 +7,7 @@ on:
       - 'feeds.conf.default'
       - '.github/zx7981pm/**'
       - '.github/tests/fwx-service.*'
+      - '.github/tests/zx7981pm-*'
       - 'target/linux/mediatek/dts/mt7981b-zx7981pm.dts'
       - 'target/linux/mediatek/image/filogic.mk'
       - 'target/linux/mediatek/patches-6.12/970-usb-serial-option-add-5g-modem-ids.patch'
@@ -38,6 +39,13 @@ jobs:
             rsync unzip zlib1g-dev file wget cpio squashfs-tools \
             libelf-dev ecj fastjar java-propose-classpath swig \
             python3-dev libxml-parser-perl rename patch
+
+      - name: Test cellular status bar and modem readings
+        run: |
+          test -x target/linux/mediatek/filogic/base-files/usr/bin/zx7981pm-simstat
+          sh .github/tests/zx7981pm-simstat.sh
+          lua5.1 .github/tests/zx7981pm-cell-api.lua
+          node .github/tests/zx7981pm-cell-bar.js
 
       - name: Test service cards and stage signed PassWall2 feeds
         run: |
@@ -365,6 +373,7 @@ jobs:
             - **配置修复**: 修正 `use_ubus` 被写成带引号脏值 (`''\''1'\''`) 的问题, 并自动迁移旧配置
 
             ### 本次更新
+            - **蜂窝状态顶栏** 显示网络制式、频段 / 带宽、小区 (ARFCN / PCI)、信号 RSRP、RSRQ 和 SINR。手机窄屏自动分两行，切卡或缺少读数时显示 `--`。
             - **网络拓扑** (参考 Mwrt-c2000max): 网络设置 → 网络拓扑 为参考固件同款全屏拓扑覆盖层 — 本机 / 5G 基站 / 5G 模组 / 上游出口 / 下挂有线·无线终端节点与详情面板, 3 秒轮询, 深浅色自适应
             - **服务选项** 点击卡片直接在普通模式打开插件的完整设置页，点击「服务选项」返回卡片列表。安装或卸载插件后可刷新列表。
             - **PassWall2** 已配置适用于 OpenWrt 25.12、aarch64_cortex-a53 的第三方签名源。在「系统 → 软件包管理」更新列表后，在「可用」搜索 `luci-app-passwall2`。可选简体中文包为 `luci-i18n-passwall2-zh-cn`。

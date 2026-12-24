@@ -1510,6 +1510,67 @@ header {
 	gap: 10px;
 }
 
+/* 蜂窝参数宽度固定，读数更新时保持面包屑和右侧菜单位置不变。 */
+.top-cellular {
+	display: grid;
+	grid-template-columns: 1fr 1.35fr 1.5fr 1.1fr .9fr .9fr;
+	flex: 0 0 clamp(580px, 51vw, 760px);
+	margin-right: clamp(16px, 3vw, 64px);
+	color: #fff;
+	text-align: center;
+	font-size: 12px;
+	line-height: 16px;
+	font-variant-numeric: tabular-nums;
+}
+
+.top-cellular > div + div {
+	border-left: 1px solid rgba(255, 255, 255, .24);
+}
+
+.top-cellular .cell-value {
+	display: block;
+	font-size: 14px;
+	font-weight: 600;
+	line-height: 20px;
+}
+
+@media (max-width: 1149px) {
+	body[data-board="zhixin,zx7981pm"] .top-navbar-content {
+		flex-wrap: wrap;
+		row-gap: 8px;
+	}
+
+	.top-cellular {
+		order: 1;
+		flex-basis: 100%;
+		margin-right: 0;
+		font-size: 11px;
+	}
+
+	.top-cellular .cell-value {
+		font-size: 13px;
+	}
+}
+
+@media (min-width: 769px) and (max-width: 1149px) {
+	body.theme_layout[data-board="zhixin,zx7981pm"] {
+		background-size: calc(100% - 200px) 112px;
+	}
+}
+
+@media (max-width: 579px) {
+	.top-cellular {
+		grid-template-columns: .9fr 1.1fr 1.25fr;
+		row-gap: 8px;
+		padding-top: 8px;
+		border-top: 1px solid rgba(255, 255, 255, .24);
+	}
+
+	.top-cellular > div:nth-child(4) {
+		border-left: 0;
+	}
+}
+
 .top-user-menu {
 	position: relative;
 }

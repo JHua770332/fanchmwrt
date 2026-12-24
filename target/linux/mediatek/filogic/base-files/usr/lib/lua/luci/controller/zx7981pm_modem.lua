@@ -7,6 +7,7 @@
 --   admin/modem/webui     WEB界面   (模组自带 Web UI: http://192.168.101.1)
 -- 接口 (leaf, 不在菜单显示):
 --   admin/modem/simslot_status  call  api_status   状态/配置/自动切卡/SIM设置 汇总 JSON
+--   admin/modem/cell_status     call  api_cell     顶栏蜂窝信息 (仅小区和信号)
 --   admin/modem/simslot_logs    call  api_logs     日志尾部
 --   admin/modem/simslot_set     post  api_simset   切换卡槽 (POST + token, 由 post() 入口强制)
 --   admin/modem/simslot_auto    post  api_autosave 保存自动切卡设置
@@ -34,6 +35,7 @@ function index()
 	entry({"admin", "modem", "simslot"}, template("zx7981pm_modem/simslot"), "卡槽/UI", 90).dependent = true
 	entry({"admin", "modem", "webui"}, template("zx7981pm_modem/webui"), "WEB界面", 92).dependent = true
 	entry({"admin", "modem", "simslot_status"}, call("api_status"), nil).leaf = true
+	entry({"admin", "modem", "cell_status"}, call("api_cell"), nil).leaf = true
 	entry({"admin", "modem", "simslot_logs"}, call("api_logs"), nil).leaf = true
 	entry({"admin", "modem", "simslot_set"}, post("api_simset"), nil).leaf = true
 	entry({"admin", "modem", "simslot_auto"}, post("api_autosave"), nil).leaf = true
@@ -143,6 +145,21 @@ local function read_cfg(uci)
 end
 
 -- ---------------------------------------------------------------------------
+-- 顶栏仅返回无线参数, 不带 SIM/设备标识或配置, 不等待串口采集。
+function api_cell()
+	http.header("Cache-Control", "no-store")
+	local out = util.exec(SIMSTAT .. " --cached 2>/dev/null") or ""
+	local s = json.parse(out)
+	if type(s) ~= "table" or tonumber(s.busy) ~= 0 or tonumber(s.code) ~= 12 then
+		return reply({ ok = false })
+	end
+	reply({
+		ok = true, rat = s.rat, band = s.band, bw = s.bw,
+		arfcn = s.arfcn, pci = s.pci,
+		rsrp = s.rsrp, rsrq = s.rsrq, sinr = s.sinr,
+	})
+end
+
 -- GET admin/modem/simslot_status
 function api_status()
 	local out = util.exec(SIMSTAT .. " 2>/dev/null") or ""

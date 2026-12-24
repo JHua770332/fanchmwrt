@@ -1,5 +1,7 @@
 'use strict';
 'require baseclass';
+'require poll';
+'require request';
 'require ui';
 
 return baseclass.extend({
@@ -123,6 +125,39 @@ return baseclass.extend({
 			}
 		});
 		media_query.addEventListener('change', () => set_open(false));
+	},
+
+	renderCellular() {
+		const labels = ['网络制式', '频段 / 带宽', '小区 (ARFCN / PCI)', '信号 RSRP', 'RSRQ', 'SINR'];
+		const values = labels.map(() => E('span', { 'class': 'cell-value' }, ['--']));
+		const bar = E('div', { 'class': 'top-cellular', 'role': 'group', 'aria-label': '蜂窝网络状态' },
+			labels.map((label, i) => E('div', {}, [E('span', {}, [label]), values[i]])));
+
+		const number = (v, unit = '') => /^-?\d+(\.\d+)?$/.test(v) ? v + unit : '--';
+		const pair = (a, b) => a === '--' && b === '--' ? '--' : a + ' / ' + b;
+		const update = (s = {}) => {
+			const rat = s.rat === 'NR5G-SA' ? '5G SA' : s.rat === 'NR5G-NSA' ? '5G NSA' : s.rat;
+			const band = /^\d+$/.test(s.band) ? (s.rat === 'LTE' ? 'B' : 'n') + s.band : '--';
+			const fields = [
+				rat || '--', pair(band, number(s.bw, ' MHz')), pair(number(s.arfcn), number(s.pci)),
+				number(s.rsrp, ' dBm'), number(s.rsrq, ' dB'), number(s.sinr, ' dB')
+			];
+			values.forEach((el, i) => { el.textContent = fields[i]; });
+		};
+
+		// LuCI 轮询会等待请求完成。重建导航时移除上一条任务。
+		if (this.cellPoll)
+			poll.remove(this.cellPoll);
+		this.cellPoll = () => {
+			if (document.hidden)
+				return;
+			return request.get(L.url('admin', 'modem', 'cell_status'), { timeout: 4500 })
+				.then(res => res.ok ? res.json() : null)
+				.then(data => update(data?.ok ? data : {}))
+				.catch(() => update());
+		};
+		poll.add(this.cellPoll, 5);
+		return bar;
 	},
 
 	renderCategoryNav() {
@@ -265,6 +300,7 @@ return baseclass.extend({
 			}, ['☰']),
 			brandElement,
 			E('div', { 'class': 'top_navbar_context' }, [document.title]),
+			document.body.dataset.board === 'zhixin,zx7981pm' ? this.renderCellular() : '',
 			E('div', { 'class': 'top-navbar-right' }, [userMenu, modeMenu])
 		]);
 		const topNavbar = E('div', { 'class': 'top-navbar' }, [topNavbarContent]);

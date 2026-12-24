@@ -47,7 +47,8 @@
 		<script src="{{ resource }}/cbi.js"></script>
 	</head>
 
-	<body class="{{ !blank_page ? 'theme_layout' : '' }} lang_{{ dispatcher.lang }} {{ entityencode(striptags(node?.title ?? ''), true) }}" data-page="{{ entityencode(join('-', ctx.request_path), true) }}">
+	<body class="{{ !blank_page ? 'theme_layout' : '' }} lang_{{ dispatcher.lang }} {{ entityencode(striptags(node?.title ?? ''), true) }}" data-page="{{ entityencode(join('-', ctx.request_path), true) }}"
+		data-board="{{ entityencode(boardinfo.board_name ?? '', true) }}">
 		{% if (!blank_page): %}
 		<header style="display:none">
 			<a class="brand" href="/">{{ striptags(boardinfo.hostname ?? '?') }}</a>

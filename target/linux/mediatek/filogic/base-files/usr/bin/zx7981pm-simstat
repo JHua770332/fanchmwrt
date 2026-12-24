@@ -9,6 +9,7 @@
 #   - 异步刷新: 缓存已过期但还在 STALE_OK 秒内时, 立即回旧缓存并在后台启动
 #     "zx7981pm-simstat --refresh" 去读 AT (同一时刻只允许一个刷新进程), 页面下一次轮询
 #     就能拿到新数据, 不会被慢 AT 卡住。
+#   - --cached: 顶栏只取同卡槽缓存, 缺失或超时也只在后台读 AT。
 #   - 粘滞兜底: 真去读却读空(AT 口被占/超时)时, 回 STALE_OK 秒内同一卡槽的旧缓存。
 #   - 切卡互斥: /tmp/zx7981pm-sim.lock 被活进程持有(切卡脚本运行中)时, 直接回报 busy=1。
 #
@@ -41,6 +42,7 @@ read_cache() {
 	now=$(date +%s)
 	cache_age=999999
 	case "$c_ts" in ''|*[!0-9]*) ;; *) cache_age=$((now - c_ts)) ;; esac
+	[ "$cache_age" -ge 0 ] || cache_age=999999
 }
 
 refresh_alive() {
@@ -70,13 +72,18 @@ if [ "$CACHE_FRESH" = "1" ]; then
 	exit 0
 fi
 
-# 前端同步调用: 同一卡槽有旧缓存 -> 立刻回旧缓存, 后台异步刷新
-if [ "$IS_REFRESH" = "0" ] && [ "$c_sel" = "$SEL" ] && [ -n "$c_json" ] && [ "$cache_age" -le "$STALE_OK" ]; then
-	if ! refresh_alive; then
-		( /usr/bin/zx7981pm-simstat --refresh >/dev/null 2>&1 & )
+# 顶栏没有可用缓存也立即返回, 避免导航请求等待 AT 或刷新锁。
+if [ "$IS_REFRESH" = "0" ]; then
+	if [ "$c_sel" != "$SEL" ] || [ "$cache_age" -gt "$STALE_OK" ]; then
+		c_json=""
 	fi
-	printf '%s\n' "$c_json"
-	exit 0
+	if [ -n "$c_json" ] || [ "$1" = "--cached" ]; then
+		if ! refresh_alive; then
+			( /usr/bin/zx7981pm-simstat --refresh </dev/null >/dev/null 2>&1 & )
+		fi
+		printf '%s\n' "${c_json:-null}"
+		exit 0
+	fi
 fi
 
 # ---------- 需要真读 AT: 抢刷新锁 (同一时刻只允许一个读 AT 的进程) ----------
@@ -130,52 +137,112 @@ case "$PIN" in
 	*"CME ERROR: 1"[2-9]*|*"CME ERROR: 13"*|*"CME ERROR: 14"*) CODE=100 ;;
 esac
 
-# Fibocom 小区信息 (AT+GTCCINFO?)
-#   +GTCCINFO: NR service cell: <idx>,<?,mcc,mnc,tac,cellid,arfcn,pci,band_num,?,sinr,rxlev,rsrp,rsrq>
-#   +GTCCINFO: LTE service cell: <同上>
-# 字段换算同 QModem vendor/fibocom.sh 的 get_rsrp/get_rsrq/get_sinr/get_band。
-fib_rsrp() { [ "$1" = "NR" ] && echo $(( $2 - 157 )) || echo $(( $2 - 141 )); }
-fib_rsrq() {
-	[ "$1" = "NR" ] && awk -v n="$2" 'BEGIN{printf "%.0f", (n+1)*0.5-44}' || awk -v n="$2" 'BEGIN{printf "%.0f", n*0.5-20}'
-}
-fib_sinr() { awk -v n="$1" 'BEGIN{printf "%.0f", n*0.5-23.5}'; }
-fib_band() {
-	[ "$1" = "NR" ] && { local b="$2"; echo "${b#*50}"; } || echo $(( $2 - 100 ))
+# Fibocom 的 +GTCCINFO:、制式标题和小区记录可在同一行或分行返回。
+# 按 QModem vendor/fibocom.sh 换算，忽略邻区和缺失值，保留有效的 0。
+read_modem_cell_fibocom() {
+	local cells
+	cells=$(sim_at 'AT+GTCCINFO?' "$ATTMO" | awk -F, '
+		function number(v) { return v ~ /^[0-9]+$/ ? v + 0 : "" }
+		{
+			$0 = toupper($0)
+			gsub(/[[:space:]]/, "")
+			sub(/^\+GTCCINFO:/, "")
+			if (/SERVICECELL:/) {
+				mode = $0
+				sub(/SERVICECELL:.*/, "", mode)
+				sub(/^.*SERVICECELL:/, "")
+			}
+			# 首字段 2 是邻区。LTE-NR 联合标题下按第二字段区分制式。
+			if ($1 !~ /^[01]$/ || NF < 9) next
+			if (mode == "LTE-NR") nsa = 1
+			if (mode == "NR" || (mode == "LTE-NR" && $2 == 9)) {
+				if (!nr) nr = $0
+			} else if (mode ~ /^(LTE|EMTC|NB-IOT)$/ || (mode == "LTE-NR" && $2 == 4)) {
+				if (!lte) lte = $0
+			}
+		}
+		END {
+			if (!nr && !lte) exit
+			# 双连接时沿用 LTE 信号和 NR 小区，避免改变自动切卡的 RSRP 口径。
+			rat = (nsa || (nr && lte)) ? "NR5G-NSA" : (nr ? "NR5G-SA" : "LTE")
+			split(lte ? lte : nr, sig, ",")
+			if (sig[13] ~ /^[0-9]+$/) rsrp = sig[13] - (lte ? 141 : 157)
+			if (sig[14] ~ /^[0-9]+$/) rsrq = sig[14] / 2 - (lte ? 20 : 43.5)
+			if (sig[11] ~ /^[0-9]+$/) sinr = sig[11] / 2 - 23.5
+			split(nr ? nr : lte, cell, ",")
+			band = cell[9]
+			if (nr) {
+				sub(/^50/, "", band)
+				if (nsa || lte) bw = number(cell[10])
+			} else if (nsa) {
+				# 仅有 LTE 锚点时，不把它作为 NR 小区显示。
+				band = cell[7] = cell[8] = ""
+			} else {
+				if (band ~ /^[0-9]+$/ && band > 100) band -= 100
+				else band = ""
+				if (cell[10] == "6") bw = 1.4
+				else if (cell[10] ~ /^(15|25|50|75|100)$/) bw = cell[10] / 5
+			}
+			print rat "|" number(band) "|" bw "|" number(cell[7]) "|" number(cell[8]) "|" rsrp "|" rsrq "|" sinr
+		}')
+	IFS='|' read -r RAT BAND BW ARFCN PCI RSRP RSRQ SINR <<EOF
+$cells
+EOF
+	# NR 独立组网取主载波下行带宽。LTE 与 NR 的带宽编码不同。
+	if [ "$RAT" = "NR5G-SA" ]; then
+		BW=$(sim_at 'AT+GTCAINFO?' "$ATTMO" | awk -F, '/PCC/ {
+			gsub(/[[:space:]]/, "", $4)
+			if ($4 ~ /^[0-9]+$/) print $4 + 0
+			exit
+		}')
+	fi
+	if [ "$RAT" = "NR5G-SA" ] || [ "$RAT" = "NR5G-NSA" ]; then
+		case "$BW" in
+			0) BW=5 ;;
+			[1-9]*) BW=$((BW / 5)) ;;
+		esac
+	fi
 }
 
-read_modem_cell_fibocom() {
-	local v nr lte nsa line
-	v=$(sim_at 'AT+GTCCINFO?' "$ATTMO")
-	nr=$(printf '%s\n' "$v" | grep -i 'GTCCINFO' | grep -i 'NR service cell' | head -1)
-	lte=$(printf '%s\n' "$v" | grep -i 'GTCCINFO' | grep -iE '(LTE|eMTC|NB-IoT) service cell' | head -1)
-	nsa=$(printf '%s\n' "$v" | grep -i 'GTCCINFO' | grep -i 'LTE-NR' | head -1)
-	if [ -n "$nr" ] && [ -n "$lte" ]; then
-		RAT="NR5G-NSA"
-		RSRP=$(fib_rsrp LTE "$(echo "$lte" | awk -F',' '{print $13}' | tr -cd '0-9-')")
-		RSRQ=$(fib_rsrq LTE "$(echo "$lte" | awk -F',' '{print $14}' | tr -cd '0-9-')")
-		SINR=$(fib_sinr "$(echo "$lte" | awk -F',' '{print $11}' | tr -cd '0-9-')")
-		BAND=$(fib_band NR "$(echo "$nsa" | awk -F',' '{print $9}' | tr -cd '0-9')")
-		ARFCN=$(echo "$nsa" | awk -F',' '{print $7}' | tr -cd '0-9')
-		PCI=$(echo "$nsa" | awk -F',' '{print $8}' | tr -cd '0-9')
-	elif [ -n "$nr" ]; then
-		RAT="NR5G-SA"
-		BAND=$(fib_band NR "$(echo "$nr" | awk -F',' '{print $9}' | tr -cd '0-9')")
-		BW=$(echo "$nr" | awk -F',' '{print $10}' | tr -cd '0-9')
-		RSRP=$(fib_rsrp NR "$(echo "$nr" | awk -F',' '{print $13}' | tr -cd '0-9-')")
-		RSRQ=$(fib_rsrq NR "$(echo "$nr" | awk -F',' '{print $14}' | tr -cd '0-9-')")
-		SINR=$(fib_sinr "$(echo "$nr" | awk -F',' '{print $11}' | tr -cd '0-9-')")
-		ARFCN=$(echo "$nr" | awk -F',' '{print $7}' | tr -cd '0-9')
-		PCI=$(echo "$nr" | awk -F',' '{print $8}' | tr -cd '0-9')
-	elif [ -n "$lte" ]; then
-		RAT="LTE"
-		BAND=$(fib_band LTE "$(echo "$lte" | awk -F',' '{print $9}' | tr -cd '0-9')")
-		BW=$(echo "$lte" | awk -F',' '{print $10}' | tr -cd '0-9')
-		RSRP=$(fib_rsrp LTE "$(echo "$lte" | awk -F',' '{print $13}' | tr -cd '0-9-')")
-		RSRQ=$(fib_rsrq LTE "$(echo "$lte" | awk -F',' '{print $14}' | tr -cd '0-9-')")
-		SINR=$(fib_sinr "$(echo "$lte" | awk -F',' '{print $11}' | tr -cd '0-9-')")
-		ARFCN=$(echo "$lte" | awk -F',' '{print $7}' | tr -cd '0-9')
-		PCI=$(echo "$lte" | awk -F',' '{print $8}' | tr -cd '0-9')
-	fi
+# Quectel QENG 的独立服务小区带 servingcell/状态前缀，NSA 的两行则没有。
+# 统一以制式为第一列。下行带宽编码按 QModem vendor/quectel.sh 换算。
+read_modem_cell_quectel() {
+	local cells
+	cells=$(sim_at 'AT+QENG="servingcell"' "$ATTMO" | awk -F, '
+		function number(v) { return v ~ /^[0-9]+$/ ? v + 0 : "" }
+		function db(v) { return v ~ /^-?[0-9]+([.][0-9]+)?$/ ? v + 0 : "" }
+		/^\+QENG:/ {
+			gsub(/[[:space:]"]/, "")
+			sub(/^\+QENG:/, "")
+			sub(/^servingcell,[^,]*,/, "")
+			if ($1 == "LTE") lte = $0
+			if ($1 == "NR5G-SA") sa = $0
+			if ($1 == "NR5G-NSA") nsa = $0
+		}
+		END {
+			if (lte && nsa) {
+				# 沿用 LTE 锚点信号和 NR 小区参数。
+				split(lte, s, ",")
+				split(nsa, c, ",")
+				pci = c[4]; arfcn = c[8]; band = c[9]; code = c[10]
+				rsrp = s[12]; rsrq = s[13]; sinr = s[15]
+			} else if (sa) {
+				split(sa, c, ",")
+				pci = c[6]; arfcn = c[8]; band = c[9]; code = c[10]
+				rsrp = c[11]; rsrq = c[12]; sinr = c[13]
+			} else if (lte) {
+				split(lte, c, ",")
+				pci = c[6]; arfcn = c[7]; band = c[8]; code = c[10]
+				rsrp = c[12]; rsrq = c[13]; sinr = c[15]
+			} else exit
+			split("1.4 3 5 10 15 20", lte_bw, " ")
+			split("5 10 15 20 25 30 40 50 60 70 80 90 100 200 400", nr_bw, " ")
+			if (code ~ /^[0-9]+$/) bw = (c[1] == "LTE" ? lte_bw[code + 1] : nr_bw[code + 1])
+			print c[1] "|" number(band) "|" bw "|" number(arfcn) "|" number(pci) "|" db(rsrp) "|" db(rsrq) "|" db(sinr)
+		}')
+	IFS='|' read -r RAT BAND BW ARFCN PCI RSRP RSRQ SINR <<EOF
+$cells
+EOF
 }
 
 read_modem_info() {
@@ -208,42 +275,8 @@ read_modem_info() {
 	# 小区信息 (SA / LTE / NSA)
 	if sim_modem_is_fibocom; then
 		read_modem_cell_fibocom
-		return 0
-	fi
-	v=$(sim_at 'AT+QENG="servingcell"' "$ATTMO")
-	local nr lte nsa
-	nr=$(echo "$v" | grep '^+QENG:.*NR5G-SA' | head -1)
-	lte=$(echo "$v" | grep '^+QENG: "LTE"' | head -1)
-	nsa=$(echo "$v" | grep '^+QENG:.*NR5G-NSA' | head -1)
-	if [ -n "$nr" ] && [ -n "$lte" ]; then
-		# NSA: LTE 行提供 RSRP/RSRQ/SINR, NR 行提供频段/ARFCN
-		RAT="NR5G-NSA"
-		RSRP=$(echo "$lte" | awk -F, '{print $12}' | tr -cd '0-9-')
-		RSRQ=$(echo "$lte" | awk -F, '{print $13}' | tr -cd '0-9-')
-		SINR=$(echo "$lte" | awk -F, '{print $15}' | tr -cd '0-9-')
-		BAND=$(echo "$nsa" | awk -F, '{print $9}' | tr -cd '0-9')
-		ARFCN=$(echo "$nsa" | awk -F, '{print $8}' | tr -cd '0-9')
-		PCI=$(echo "$nsa" | awk -F, '{print $4}' | tr -cd '0-9')
-	elif [ -n "$nr" ]; then
-		# +QENG: "servingcell","CONNECT","NR5G-SA","TDD",<mcc>,<mnc>,<cellid>,<pcid>,<tac>,<arfcn>,<band>,<bw>,<rsrp>,<rsrq>,<sinr>,...
-		RAT="NR5G-SA"
-		BAND=$(echo "$nr" | awk -F, '{print $11}' | tr -cd '0-9')
-		BW=$(echo "$nr" | awk -F, '{print $12}' | tr -cd '0-9')
-		RSRP=$(echo "$nr" | awk -F, '{print $13}' | tr -cd '0-9-')
-		RSRQ=$(echo "$nr" | awk -F, '{print $14}' | tr -cd '0-9-')
-		SINR=$(echo "$nr" | awk -F, '{print $15}' | tr -cd '0-9-')
-		ARFCN=$(echo "$nr" | awk -F, '{print $10}' | tr -cd '0-9')
-		PCI=$(echo "$nr" | awk -F, '{print $8}' | tr -cd '0-9')
-	elif [ -n "$lte" ]; then
-		# +QENG: "LTE","FDD",<mcc>,<mnc>,<cellid>,<pcid>,<earfcn>,<band>,<ulbw>,<dlbw>,<tac>,<rsrp>,<rsrq>,<rssi>,<sinr>,...
-		RAT="LTE"
-		BAND=$(echo "$lte" | awk -F, '{print $8}' | tr -cd '0-9')
-		BW=$(echo "$lte" | awk -F, '{print $10}' | tr -cd '0-9')
-		RSRP=$(echo "$lte" | awk -F, '{print $12}' | tr -cd '0-9-')
-		RSRQ=$(echo "$lte" | awk -F, '{print $13}' | tr -cd '0-9-')
-		SINR=$(echo "$lte" | awk -F, '{print $15}' | tr -cd '0-9-')
-		ARFCN=$(echo "$lte" | awk -F, '{print $7}' | tr -cd '0-9')
-		PCI=$(echo "$lte" | awk -F, '{print $6}' | tr -cd '0-9')
+	else
+		read_modem_cell_quectel
 	fi
 }
 

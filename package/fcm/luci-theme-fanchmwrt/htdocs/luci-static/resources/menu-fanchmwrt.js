@@ -128,21 +128,73 @@ return baseclass.extend({
 	},
 
 	renderCellular() {
-		const labels = ['网络制式', '频段 / 带宽', '小区 (ARFCN / PCI)', '信号 RSRP', 'RSRQ', 'SINR'];
-		const values = labels.map(() => E('span', { 'class': 'cell-value' }, ['--']));
-		const bar = E('div', { 'class': 'top-cellular', 'role': 'group', 'aria-label': '蜂窝网络状态' },
-			labels.map((label, i) => E('div', {}, [E('span', {}, [label]), values[i]])));
+		const span = (name, text = '') => E('span', { 'class': 'cell-' + name }, [text]);
+		const carrier = span('operator', '--');
+		const rat = span('rat', '--');
+		const network = E('div', { 'class': 'cell-network' }, [carrier, rat]);
+		const band = span('band', '--');
+		const bw = span('width');
+		const slot = span('slot', '--');
+		const sim = span('state');
+		const signal = (key, limits) => {
+			const value = span('value', '--');
+			const grade = span('grade');
+			const ring = key === 'RSRP';
+			const label = span('label', ring ? 'RSRP dBm' : key);
+			const unit = span('unit');
+			const el = E('div', { 'class': ring ? 'cell-power' : 'cell-stat' }, ring
+				? [value, E('div', {}, [grade, label])]
+				: [E('div', {}, [label, grade]), E('div', {}, [value, unit])]);
+			return { el, update(v) {
+				const valid = /^-?\d+(\.\d+)?$/.test(v);
+				const level = valid ? limits.filter(n => Number(v) >= n).length : -1;
+				el.setAttribute('data-level', level);
+				value.textContent = valid ? String(v) : '--';
+				grade.textContent = ['较差', '一般', '良好', '优秀'][level] || '';
+				if (ring) {
+					const percent = valid ? Math.max(0, Math.min(100, (Number(v) + 130) * 100 / 60)) : 0;
+					value.style.setProperty('--signal', Math.round(percent) + '%');
+				} else {
+					unit.textContent = valid ? ' dB' : '';
+				}
+			} };
+		};
+		const rsrq = signal('RSRQ', [-15, -12, -10]);
+		const sinr = signal('SINR', [0, 10, 20]);
+		const rsrp = signal('RSRP', [-110, -95, -80]);
+		const bar = E('div', { 'class': 'top-cellular', 'role': 'group', 'aria-label': '蜂窝网络状态' }, [
+			network,
+			rsrq.el, sinr.el,
+			E('div', { 'class': 'cell-spectrum' }, [
+				span('label', '频段 / 带宽'), E('div', {}, [band, bw])
+			]),
+			E('div', { 'class': 'cell-sim' }, [
+				E('div', {}, [span('label', 'SIM'), sim]), slot
+			]),
+			rsrp.el
+		]);
 
-		const number = (v, unit = '') => /^-?\d+(\.\d+)?$/.test(v) ? v + unit : '--';
-		const pair = (a, b) => a === '--' && b === '--' ? '--' : a + ' / ' + b;
-		const update = (s = {}) => {
-			const rat = s.rat === 'NR5G-SA' ? '5G SA' : s.rat === 'NR5G-NSA' ? '5G NSA' : s.rat;
-			const band = /^\d+$/.test(s.band) ? (s.rat === 'LTE' ? 'B' : 'n') + s.band : '--';
-			const fields = [
-				rat || '--', pair(band, number(s.bw, ' MHz')), pair(number(s.arfcn), number(s.pci)),
-				number(s.rsrp, ' dBm'), number(s.rsrq, ' dB'), number(s.sinr, ' dB')
-			];
-			values.forEach((el, i) => { el.textContent = fields[i]; });
+		const operatorName = (name) => {
+			if (/^(4600[02478]|46013|China Mobile|CMCC|CHN-CMCC)$/i.test(name)) return '中国移动';
+			if (/^(4600[169]|46010|China Unicom|CUCC|UNICOM|CHN-UNICOM)$/i.test(name)) return '中国联通';
+			if (/^(4600[35]|4601[12]|China Telecom|CTCC|TELECOM|CHN-CT)$/i.test(name)) return '中国电信';
+			if (/^(4601[56]|China Broadnet|CBN)$/i.test(name)) return '中国广电';
+			return name || '--';
+		};
+		const update = (data = {}) => {
+			const s = data.ok ? data : {};
+			carrier.textContent = operatorName(s.operator);
+			carrier.title = carrier.textContent;
+			network.setAttribute('data-unicom', carrier.textContent === '中国联通');
+			rat.textContent = s.rat === 'NR5G-SA' ? '5G SA' : s.rat === 'NR5G-NSA' ? '5G NSA' : s.rat || '--';
+			band.textContent = /^\d+$/.test(s.band) ? (s.rat === 'LTE' ? 'B' : 'n') + s.band : '--';
+			bw.textContent = /^\d+(\.\d+)?$/.test(s.bw) ? ' ' + s.bw + ' MHz' : band.textContent === '--' ? '' : ' / --';
+			slot.textContent = data.slot || '--';
+			sim.textContent = data.ok ? '正常' : data.state || '';
+			sim.setAttribute('data-ready', !!data.ok);
+			rsrq.update(s.rsrq);
+			sinr.update(s.sinr);
+			rsrp.update(s.rsrp);
 		};
 
 		// LuCI 轮询会等待请求完成。重建导航时移除上一条任务。
@@ -153,7 +205,7 @@ return baseclass.extend({
 				return;
 			return request.get(L.url('admin', 'modem', 'cell_status'), { timeout: 4500 })
 				.then(res => res.ok ? res.json() : null)
-				.then(data => update(data?.ok ? data : {}))
+				.then(data => update(data || {}))
 				.catch(() => update());
 		};
 		poll.add(this.cellPoll, 5);

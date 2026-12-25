@@ -41,15 +41,17 @@ local function check(input, expected)
 end
 check(nil, { ok = false })
 check({}, { ok = false })
-check({ busy = 1, code = "12", rat = "LTE" }, { ok = false })
-check({ busy = 0, code = "0", rsrp = "-99" }, { ok = false })
+check({ busy = 1, code = "12", rat = "LTE" }, { ok = false, state = "切换中" })
+check({ busy = 0, code = "0", slotval = "1", rsrp = "-99" }, { ok = false, state = "无卡", slot = "卡槽 2" })
+check({ busy = 0, code = 2, slotval = "0" }, { ok = false, state = "锁定", slot = "卡槽 1" })
+check({ busy = 0, code = "" }, { ok = false })
 check({ busy = 0, code = 12, rat = "LTE" }, { ok = true, rat = "LTE" })
 
-local fields = { rat = "NR5G-SA", band = "78", bw = "100", arfcn = "633984",
-	pci = 0, rsrp = "-89", rsrq = "-10.5", sinr = "0" }
+local fields = { rat = "NR5G-SA", band = "78", bw = "100", operator = "46001",
+	rsrp = "-89", rsrq = "-10.5", sinr = "0" }
 local cache = { busy = 0, code = "12", imei = "private", iccid = "private",
-	imsi = "private", operator = "private", slot = "private", config = {} }
+	imsi = "private", slotval = "0", slot = "private", arfcn = "633984", pci = 0, config = {} }
 for k, v in pairs(fields) do cache[k] = v end
-fields.ok = true
+fields.ok, fields.slot = true, "卡槽 1"
 check(cache, fields)
 print("Cell status route, SIM readiness and response fields OK")

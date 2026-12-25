@@ -7,7 +7,7 @@
 --   admin/modem/webui     WEB界面   (模组自带 Web UI: http://192.168.101.1)
 -- 接口 (leaf, 不在菜单显示):
 --   admin/modem/simslot_status  call  api_status   状态/配置/自动切卡/SIM设置 汇总 JSON
---   admin/modem/cell_status     call  api_cell     顶栏蜂窝信息 (仅小区和信号)
+--   admin/modem/cell_status     call  api_cell     顶栏蜂窝信息 (运营商、卡槽和信号)
 --   admin/modem/simslot_logs    call  api_logs     日志尾部
 --   admin/modem/simslot_set     post  api_simset   切换卡槽 (POST + token, 由 post() 入口强制)
 --   admin/modem/simslot_auto    post  api_autosave 保存自动切卡设置
@@ -145,17 +145,24 @@ local function read_cfg(uci)
 end
 
 -- ---------------------------------------------------------------------------
--- 顶栏仅返回无线参数, 不带 SIM/设备标识或配置, 不等待串口采集。
+-- 顶栏仅返回运营商、卡槽状态和无线参数, 不带 SIM/设备标识或配置, 不等待串口采集。
 function api_cell()
 	http.header("Cache-Control", "no-store")
 	local out = util.exec(SIMSTAT .. " --cached 2>/dev/null") or ""
 	local s = json.parse(out)
-	if type(s) ~= "table" or tonumber(s.busy) ~= 0 or tonumber(s.code) ~= 12 then
-		return reply({ ok = false })
+	if type(s) ~= "table" then return reply({ ok = false }) end
+	if tonumber(s.busy) == 1 then return reply({ ok = false, state = "切换中" }) end
+	if tonumber(s.busy) ~= 0 then return reply({ ok = false }) end
+
+	local slot = ({ ["0"] = "卡槽 1", ["1"] = "卡槽 2" })[tostring(s.slotval)]
+	local code = tonumber(s.code)
+	if code ~= 12 then
+		local states = { [0] = "无卡", [2] = "锁定", [3] = "锁定", [98] = "失效", [99] = "无卡", [100] = "异常" }
+		return reply({ ok = false, slot = slot, state = states[code] })
 	end
 	reply({
 		ok = true, rat = s.rat, band = s.band, bw = s.bw,
-		arfcn = s.arfcn, pci = s.pci,
+		operator = s.operator, slot = slot,
 		rsrp = s.rsrp, rsrq = s.rsrq, sinr = s.sinr,
 	})
 end

@@ -292,7 +292,24 @@ jobs:
           make -j"$(nproc)" || make -j1 V=s
 
       - name: Verify both images and collect firmware
+        id: verify_images
         run: bash .github/zx7981pm/check-images.sh
+
+      - name: Retain unverified images for diagnostics if the verifier fails
+        if: failure() && steps.verify_images.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unverified-zx7981pm-do-not-flash-${{ github.run_id }}
+          path: |
+            bin/targets/mediatek/filogic/*zx7981pm*factory.bin
+            bin/targets/mediatek/filogic/*zx7981pm*sysupgrade.bin
+            bin/targets/mediatek/filogic/*.manifest
+            bin/targets/mediatek/filogic/config.buildinfo
+            bin/targets/mediatek/filogic/feeds.buildinfo
+            bin/targets/mediatek/filogic/version.buildinfo
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
       - name: Upload verified firmware
         uses: actions/upload-artifact@v4

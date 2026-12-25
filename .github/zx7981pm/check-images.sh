@@ -16,7 +16,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 staging_dir/host/bin/fwtool -i "$work/meta.json" "$upgrade"
 python3 - "$work/meta.json" "$factory" "$upgrade" "$work/root.squashfs" <<'PY'
-import json, struct, sys, tarfile
+import json, struct, sys, tarfile, zlib
 from pathlib import Path
 
 meta, factory, upgrade, rootfs = map(Path, sys.argv[1:])
@@ -30,16 +30,28 @@ check("zhixin,zx7981pm" in info[key] and info["version"]["target"] == "mediatek/
 peb = 128 * 1024
 size = factory.stat().st_size
 check(0 < size <= 115328 * 1024 and size % peb == 0, "Factory size mismatch")
-parts = {0: {}, 1: {}}
+# Device/zhixin_zx7981pm uses ubinize -E 5. Each terminator carries
+# an EC header with an EOF tag and no VID header or volume payload.
+eof_blocks = 5
+layout = 0x7fffefff
+parts = {0: {}, 1: {}, layout: {}}
+def header_ok(header, magic):
+    return (header[:5] == magic + b"\x01" and
+            zlib.crc32(header[:60]) ^ 0xffffffff == struct.unpack_from(">I", header, 60)[0])
+
 with factory.open("rb") as handle:
     for offset in range(0, size, peb):
         blk = handle.read(peb)
-        check(blk[:4] == b"UBI#" and struct.unpack_from(">II", blk, 16) == (2048, 4096), f"Bad EC header at {offset}")
-        check(blk[2048:2052] == b"UBI!", f"Bad VID header at {offset}")
+        check(header_ok(blk[:64], b"UBI#") and struct.unpack_from(">II", blk, 16) == (2048, 4096), f"Bad EC header at {offset}")
+        if offset >= size - eof_blocks * peb:
+            check(blk[5:8] == b"EOF" and blk[64:] == b"\xff" * (peb - 64), f"Bad UBI terminator at {offset}")
+            continue
+        check(blk[5:8] != b"EOF" and header_ok(blk[2048:2112], b"UBI!"), f"Bad VID header at {offset}")
         vol_id, lnum = struct.unpack_from(">II", blk, 2056)
-        if vol_id in parts:
-            check(lnum not in parts[vol_id], "Duplicate logical erase block")
-            parts[vol_id][lnum] = blk[4096:]
+        check(vol_id in parts, f"Unexpected volume at {offset}")
+        check(lnum not in parts[vol_id], "Duplicate logical erase block")
+        parts[vol_id][lnum] = blk[4096:]
+check(parts[layout].keys() == {0, 1} and parts[layout][0] == parts[layout][1], "Invalid UBI layout copies")
 with tarfile.open(upgrade, "r:") as archive:
     for vol, name in enumerate(["kernel", "root"]):
         member = archive.extractfile(f"sysupgrade-zhixin_zx7981pm/{name}")
@@ -52,6 +64,7 @@ with tarfile.open(upgrade, "r:") as archive:
             used = struct.unpack_from("<Q", data, 40)[0]
             check(96 <= used <= len(data), "Invalid squashfs length")
             data = data[:used]
+        check(parts[vol].keys() == set(range(len(parts[vol]))), f"Non-contiguous {name}")
         same = b"".join(parts[vol][i] for i in range(len(parts[vol]))).startswith(data)
         check(same, f"Factory and sysupgrade {name} contents differ")
 print("Verified ZX7981PM metadata, UBI geometry, matching kernel and root filesystem")

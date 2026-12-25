@@ -3,32 +3,28 @@ name: Build ZX7981PM firmware
 on:
   workflow_dispatch:
   push:
-    paths:
-      - 'feeds.conf.default'
-      - '.github/zx7981pm/**'
-      - '.github/tests/fwx-service.*'
-      - '.github/tests/zx7981pm-*'
-      - 'target/linux/mediatek/dts/mt7981b-zx7981pm.dts'
-      - 'target/linux/mediatek/image/filogic.mk'
-      - 'target/linux/mediatek/patches-6.12/970-usb-serial-option-add-5g-modem-ids.patch'
-      - 'target/linux/mediatek/filogic/base-files/**'
-      - 'package/fcm/luci-theme-fanchmwrt/**'
-      - 'package/fcm/fwxd/**'
-      - 'package/fcm/fwx/**'
-      - 'feeds_patches/**'
-      - '.github/workflows/build-zx7981pm.yml'
+    branches: ['build/zx7981pm-fm150-20261225']
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     name: Build Zhixin ZX7981PM (mediatek/filogic)
+    if: github.ref == 'refs/heads/build/zx7981pm-fm150-20261225'
     runs-on: ubuntu-24.04
+    timeout-minutes: 240
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Install build dependencies
         run: |
@@ -40,10 +36,14 @@ jobs:
             libelf-dev ecj fastjar java-propose-classpath swig \
             python3-dev libxml-parser-perl rename patch
 
-      - name: Test cellular status bar and modem readings
+      - name: Test cellular status bar, modem readings and FM150 fallback
         run: |
           test -x target/linux/mediatek/filogic/base-files/usr/bin/zx7981pm-simstat
           sh .github/tests/zx7981pm-simstat.sh
+          sh .github/tests/zx7981pm-fm150-prepare.sh
+          sh .github/tests/zx7981pm-fm150-net.sh
+          sh .github/tests/zx7981pm-fm150.sh
+          bash -n .github/zx7981pm/check-images.sh
           lua5.1 .github/tests/zx7981pm-cell-api.lua
           node .github/tests/zx7981pm-cell-bar.js
 
@@ -62,7 +62,11 @@ jobs:
 
       - name: Update and install feeds
         run: |
-          ./scripts/feeds update -a
+          for attempt in 1 2 3; do
+            ./scripts/feeds update -a && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 15
+          done
           # QModem 的 ndisc6 包锁在 1.0.2, 上游 www.remlab.net/files/ndisc6 已下架旧版 (HTTP 410),
           # 但 archive 子目录仍提供同 md5 的 1.0.2 包；QModem 自带 patch 只适配 1.0.2,
           # 所以不能升到 1.0.8, 只能改源码地址。
@@ -73,7 +77,7 @@ jobs:
             grep -E "PKG_VERSION|PKG_MD5SUM|PKG_HASH|PKG_SOURCE_URL" "$NDISC"
           fi
           # 部分包自带 -Werror, 新版 gcc 的告警会直接变编译错误, 统一去掉
-          grep -rl -- "-Werror" feeds/qmodem --include=Makefile 2>/dev/null | while read -r f; do
+          grep -rl --include=Makefile -- "-Werror" feeds/qmodem 2>/dev/null | while read -r f; do
             sed -i 's/ *-Werror//g' "$f"
             echo "已移除 -Werror: $f"
           done
@@ -106,6 +110,9 @@ jobs:
             done
           fi
 
+      - name: Stage pinned PassWall2 and Xray packages
+        run: bash .github/zx7981pm/stage-passwall2.sh
+
       - name: Configure target
         run: |
           cat > .config <<'EOF'
@@ -117,7 +124,12 @@ jobs:
           CONFIG_PACKAGE_luci-app-package-manager=y
           # CONFIG_FEED_qmodem is not set
           EOF
+          cat .github/zx7981pm/config.passwall2 >> .config
           make defconfig
+          for pkg in luci-app-passwall2 luci-i18n-passwall2-zh-cn xray-core geoview chinadns-ng tcping v2ray-geoip v2ray-geosite; do
+            grep -Fx "CONFIG_PACKAGE_$pkg=y" .config || { echo "Missing $pkg"; exit 1; }
+          done
+          grep -Fx CONFIG_TARGET_mediatek_filogic_DEVICE_zhixin_zx7981pm=y .config
           grep -qx CONFIG_USE_APK=y .config
           grep -qx CONFIG_PACKAGE_luci-app-package-manager=y .config
           grep -qx 'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"' .config
@@ -253,10 +265,17 @@ jobs:
           grep -q 'tr -cd .0-9A-Za-z.' "$QM/files/usr/share/qmodem/vendor/fibocom.sh"
           grep -q "apn auto by imsi" "$QM/files/usr/share/qmodem/modem_dial.sh"
           grep -q "_qm_use_ubus" "$BF/etc/uci-defaults/99_zx7981pm_qmodem"
-          # ===== FM150-AE 联网慢修复 (IPv6 WDS 120s 超时) / 仪表盘联网状态 404 修复 =====
-          grep -q 'fm150\*) default_pdp_type="ip"' "$QM/files/usr/share/qmodem/modem_scan.sh"
-          grep -q '_dial_modem_name' "$QM/files/usr/share/qmodem/modem_dial.sh"
-          grep -q '_qm_pdp_type' "$BF/etc/uci-defaults/99_zx7981pm_qmodem"
+          # FM150 双栈优先，超时只回退当前拨号。检查 feeds 覆盖后的实际文件。
+          scan="$QM/files/usr/share/qmodem/modem_scan.sh"
+          dial="$QM/files/usr/share/qmodem/modem_dial.sh"
+          grep -qF 'set qmodem.$section_name.pdp_type="ipv4v6"' "$scan"
+          grep -qF 'fm150_qmi_dial "$cm"' "$dial"
+          grep -qF 'limit=30' "$dial"
+          grep -qF 'falling back to IPv4' "$dial"
+          if grep -Eq '_qm_pdp_type|pdp_type="?ip"?([[:space:]]|$)' "$scan" "$dial" "$BF/etc/uci-defaults/99_zx7981pm_qmodem"; then
+            echo "检测到旧的强制 IPv4 逻辑"
+            exit 1
+          fi
           grep -qF 'use_ubus=$(printf' "$QM/files/usr/share/qmodem/modem_dial.sh"
           grep -q "admin/fwx_network/interfaces" "$f"
           if grep -q "admin/fwx_network/' .. network_setting" "$f"; then
@@ -264,133 +283,22 @@ jobs:
           fi
           echo "FM150-AE 适配补丁检查通过"
 
+
       - name: Build firmware
-        id: build
+        shell: bash
         run: |
-          # 输出重定向到 build.log, 失败时下一步会提取
-          set -o pipefail
-          make -j$(nproc) V=sc 2>&1 | tee build.log
-          rc=$?
-          echo "exit_code=${rc}" >> "$GITHUB_OUTPUT"
-          if [ "$rc" != "0" ]; then
-            echo "BUILD FAILED with exit code $rc"
-            exit 1
-          fi
+          set -euo pipefail
+          make -j"$(nproc)" download || make -j2 download
+          make -j"$(nproc)" || make -j1 V=s
 
-      - name: Verify APK repositories in sysupgrade image
-        run: |
-          image=(bin/targets/mediatek/filogic/*zx7981pm*sysupgrade.bin)
-          tar -xOf "${image[0]}" --wildcards 'sysupgrade-*/root' > "$RUNNER_TEMP/root.squashfs"
-          for file in etc/apk/keys/passwall.pub etc/apk/repositories.d/passwall2.list; do
-            unsquashfs -cat "$RUNNER_TEMP/root.squashfs" "$file" | cmp - "files/$file"
-          done
-          unsquashfs -cat "$RUNNER_TEMP/root.squashfs" etc/apk/repositories.d/distfeeds.list > "$RUNNER_TEMP/distfeeds.list"
-          grep -Fq '/releases/25.12.' "$RUNNER_TEMP/distfeeds.list"
-          if grep -Fq '/qmodem/packages.adb' "$RUNNER_TEMP/distfeeds.list"; then exit 1; fi
+      - name: Verify both images and collect firmware
+        run: bash .github/zx7981pm/check-images.sh
 
-      - name: Dump build log on failure
-        if: failure() || steps.build.outputs.exit_code != '0'
-        run: |
-          echo "=== 搜索错误关键字 ==="
-          grep -iE "error:|Error [0-9]|No space|Killed|virtual memory|fatal error|make\[[0-9]+\].*Error|undefined reference|cannot find|No rule to make" build.log | tail -60 || true
-          {
-            echo "## 编译失败日志摘要"
-            echo '```'
-            grep -iE "error:|Error [0-9]|No space|Killed|virtual memory|fatal error|make\[[0-9]+\].*Error|undefined reference|cannot find|No rule to make" build.log | tail -80 || echo "(未匹配到错误关键字)"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "=== 最后 60 行 ==="
-          tail -60 build.log || true
-
-      - name: Publish build log on failure (public branch)
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # artifact 下载需要登录, 把失败日志推到 build-logs 分支, 便于匿名查看
-          # 1) 全部错误行摘要  2) 末尾 400KB  3) 全量日志 gzip
-          grep -n -iE "error:|Error [0-9]|FAILED|fatal error|undefined reference|No rule to make|No such file|make\[[0-9]+\]: \*\*\*" build.log \
-            > build_errors.txt 2>/dev/null || true
-          echo "=== 错误行数: $(wc -l < build_errors.txt) ==="
-          tail -c 400000 build.log > build_tail.log 2>/dev/null || true
-          gzip -c build.log > build.log.gz 2>/dev/null || true
-          ls -la build_errors.txt build_tail.log build.log.gz 2>/dev/null || true
-          rm -rf /tmp/logrepo && mkdir -p /tmp/logrepo && cd /tmp/logrepo
-          git init -q
-          cp "$GITHUB_WORKSPACE/build_errors.txt" "$GITHUB_WORKSPACE/build_tail.log" "$GITHUB_WORKSPACE/build.log.gz" . 2>/dev/null || true
-          git config user.email "ci@github.local"
-          git config user.name "CI"
-          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git add -A
-          git commit -qm "ci: build log for ${GITHUB_SHA}"
-          git push -f origin HEAD:build-logs && echo "build log 已推送到 build-logs 分支" || echo "push build-logs 失败"
-
-      - name: Collect artifacts
-        if: always()
-        run: |
-          mkdir -p artifacts
-          cp bin/targets/mediatek/filogic/*zx7981pm*factory.bin artifacts/ 2>/dev/null || true
-          cp bin/targets/mediatek/filogic/*zx7981pm*sysupgrade.bin artifacts/ 2>/dev/null || true
-          cp bin/targets/mediatek/filogic/*zx7981pm*preloader.bin artifacts/ 2>/dev/null || true
-          cp bin/targets/mediatek/filogic/*zx7981pm*bl31-uboot.fip artifacts/ 2>/dev/null || true
-          cp build.log artifacts/ 2>/dev/null || true
-          ( cd artifacts && sha256sum * > sha256sums.txt 2>/dev/null || true )
-          echo "=== 产物清单 ==="
-          ls -la artifacts/
-
-      - name: Upload firmware artifacts
-        if: always()
+      - name: Upload verified firmware
         uses: actions/upload-artifact@v4
         with:
-          name: zx7981pm-firmware
+          name: zx7981pm-fm150-${{ github.run_id }}
           path: artifacts/
+          if-no-files-found: error
           retention-days: 14
-
-      - name: Publish release
-        if: success()
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: JHWRT261221-1.0.1
-          name: ZX7981PM 固件 JHWRT261221-1.0.1
-          draft: false
-          prerelease: false
-          files: |
-            artifacts/*factory.bin
-            artifacts/*sysupgrade.bin
-            artifacts/sha256sums.txt
-          body: |
-            ## 启明智显 ZX7981PM 固件 (FanchmWrt)
-
-            适配 MediaTek MT7981B 5G CPE 路由器, 基于 FanchmWrt (OpenWrt)。
-
-            **固件版本**: `JHWRT261221-1.0.1` (2026-12-23)
-
-            ### 修复 (2026-12-23)
-            - **接口管理 / 无线接口 加载失败**: 根因是 feeds 里的 LuCI 页面已升级到新版 (调用 `get_interface_list` / `get_wireless_interface_list` 等新 API), 但固件里的 `fwxd` 仍是 1.0.5 (旧 API), 返回 `code=4000 API not found`。本次将 `fwxd` 升级到 1.0.6 (新增接口管理/设备管理/DHCP/IPv6/无线接口/无线射频/ACL/客户端品牌识别等 27 个新 API), 并将内核模块 `kmod-fwx` 同步到 1.0.6 (新增 `/proc/net/af_client_identity`、多 LAN 接口支持、`fwx_is_lan_device` 等); 同时重新移植了 WiFi 温度 hwmon 读取补丁
-            - **FM150-AE 联网慢**: 修复模组上电后要等约 2~3 分钟才能上网 — 根因是默认 `pdp_type=ipv4v6` 让 quectel-CM-M 在 IPv4 拨通后又发 IPv6 WDS 请求, FM150-AE 固件不响应导致卡满 120s 超时才配地址。现在 FM150-AE 默认 IPv4 单栈 (`pdp_type=ip`), 旧配置自动迁移, 拨号脚本运行时也会兜底; 其他模组 (RM500U-CN 等) 仍保持 ipv4v6 不变
-            - **仪表盘"联网状态" 404**: 仪表盘卡片链接从已废弃的 `admin/fwx_network/<lan|wan>` 改为 `admin/fwx_network/interfaces` (接口管理页)
-            - **仪表盘"实时流量"不动**: 根因是旧配置 `fwx.dashboard.monitor_device='wan'` 指向未拨号的物理 WAN 口 (rx=0), 而真实出口是 QModem 拨号生成的 `wwan0` (默认路由 `dev wwan0 metric 11`), fwxd 一直在统计 `wan` 的 0 流量。现在 fwxd 会自动校验并跟随当前默认路由出口 (`wan`/`wwanN`/`pppoe-*` 等上行口非默认路由时自动切换并写回 UCI), 切换时清空历史采样点; 未配置时也优先取默认路由出口
-            - **配置修复**: 修正 `use_ubus` 被写成带引号脏值 (`''\''1'\''`) 的问题, 并自动迁移旧配置
-
-            ### 本次更新
-            - **蜂窝状态顶栏** 显示运营商、网络制式、RSRQ、SINR、频段 / 带宽、SIM 卡槽状态和 RSRP 信号环。手机窄屏自动分两行，切卡或缺少读数时显示 `--`。
-            - **网络拓扑** (参考 Mwrt-c2000max): 网络设置 → 网络拓扑 为参考固件同款全屏拓扑覆盖层 — 本机 / 5G 基站 / 5G 模组 / 上游出口 / 下挂有线·无线终端节点与详情面板, 3 秒轮询, 深浅色自适应
-            - **服务选项** 点击卡片直接在普通模式打开插件的完整设置页，点击「服务选项」返回卡片列表。安装或卸载插件后可刷新列表。
-            - **PassWall2** 已配置适用于 OpenWrt 25.12、aarch64_cortex-a53 的第三方签名源。在「系统 → 软件包管理」更新列表后，在「可用」搜索 `luci-app-passwall2`。可选简体中文包为 `luci-i18n-passwall2-zh-cn`。
-            - **仪表盘温度** (参考 Mwrt-c2000max): 不悬停显示 CPU / WiFi / 5G 模组三项中的最高温度; 悬停弹出 `.gp` 浮层逐行显示 WiFi (多频段合并) / CPU / 5G 模组温度、分档色条与风扇状态 (浮层改 fixed 定位 + JS 定位, 修复被卡片 overflow 裁剪导致悬停不显示的问题)
-            - **版本号**: 侧边栏上部 (品牌名下方) 显示固件版本 `JHWRT261221-1.0.1`, 位置较此前上提
-
-            ### 硬件规格
-            - SoC: MT7981B (双核 A53 1.3GHz)
-            - 内存: 512MB DDR3
-            - 闪存: 128MB SPI-NAND (NMBM)
-            - 网络: 1x 2.5G WAN + 2x 千兆 LAN (MT7531)
-            - 5G 模组: Quectel X62
-
-            ### 刷机说明
-            1. **factory.bin** — 用于不死 Uboot 网页刷机 (http://192.168.1.1)
-            2. **sysupgrade.bin** — 用于 OpenWrt 系统内升级
-            3. 5G 拨号 APN 自动识别 (移动/联通/电信)
-
-            > 仅刷 ubi 分区, 不触碰 BL2/FIP (不死 Uboot 安全)
-
+          compression-level: 0

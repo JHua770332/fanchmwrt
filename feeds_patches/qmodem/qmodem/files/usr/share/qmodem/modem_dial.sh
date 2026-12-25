@@ -143,23 +143,16 @@ update_config()
     # 兼容历史脏值: 旧版 uci-defaults 曾把 use_ubus 写成 "'1'" (值里带单引号),
     # 直接比较会判为未启用; 这里去掉引号再参与判断。
     use_ubus=$(printf '%s' "$use_ubus" | tr -d "'\"")
-    # FM150-AE 固件对 IPv6 WDS 请求 (QMUX_TYPE_WDS_IPV6) 不响应:
-    # 若旧配置仍为 ipv4v6, quectel-CM-M -4 -6 在 IPv4 拨通后要卡满 120s
-    # IPv6 超时才会配地址 (表现为"联网很慢"), 这里对 fm150* 强制降为 IPv4 单栈。
-    _dial_modem_name=$(uci -q get qmodem.$modem_config.name)
-    case "$_dial_modem_name" in
-        fm150*)
-            case "$pdp_type" in
-                ""|ipv4v6) pdp_type="ip" ;;
-            esac
-            ;;
+    config_get _dial_modem_name "$modem_config" name
+    case "$_dial_modem_name:$pdp_type" in
+        fm150*:) pdp_type="ipv4v6" ;;
     esac
 
     config_get force_set_apn $modem_config force_set_apn
     config_get pdp_index $modem_config pdp_index
     [ -n "$pdp_index" ] && userset_pdp_index="1" || userset_pdp_index="0"
     config_get suggest_pdp_index $modem_config suggest_pdp_index
-    [ -z "$suggest_pdp_index"] && suggest_pdp_index=$(get_platform_suggest_pdp_index)
+    [ -z "$suggest_pdp_index" ] && suggest_pdp_index=$(get_platform_suggest_pdp_index)
     [ -z "$pdp_index" ] && pdp_index=$suggest_pdp_index
     config_get ra_master $modem_config ra_master
     config_get extend_prefix $modem_config extend_prefix
@@ -227,7 +220,8 @@ update_config()
         [ -n "$apn" ] && m_debug "apn auto by imsi($_plmn): $apn"
     fi
     modem_net=$(find $modem_path -name net |tail -1)
-    modem_netcard=$(ls $modem_net)
+    modem_netcard=""
+    [ -d "$modem_net" ] && modem_netcard=$(ls "$modem_net")
     interface_name=$modem_config
     [ -n "$alias" ] && interface_name=$alias
     interface6_name=${interface_name}v6
@@ -240,8 +234,15 @@ update_config()
 
 check_dial_prepare()
 {
+    local sim_fullfill=0 config_fullfill=0 netdev_fullfill=0
     cpin=$(at "$at_port" "AT+CPIN?")
     get_sim_status "$cpin"
+    # 上游匹配 *READY*，不能把冷启动时的 NOT READY 当作可拨号。
+    case "$_dial_modem_name:$driver:$sim_state_code" in
+        fm150*:qmi:1)
+            printf '%s\n' "$cpin" | grep -Eq '^[[:space:]]*[+]CPIN:[[:space:]]*READY[[:space:]]*$' || sim_state_code=0
+            ;;
+    esac
     [ "$manufacturer" = "neoway" ] && {
         local res
         res=$(at $at_port 'AT+SIMCROSS=1,1;$MYCCID' | grep -q "ERROR")
@@ -349,215 +350,196 @@ check_ip()
         fi
 }
 
-append_to_fw_zone()
+# 只有值变化时才更新 UCI。各标志由 set_if 的局部变量提供。
+qm_set()
 {
-    local fw_zone=$1
-    local if_name=$2
-    source /etc/os-release
-    local os_version=${VERSION_ID:0:2}
-    if [ "$os_version" -le 21 ];then
-        has_ifname=0
-        origin_line=$(uci -q get firewall.@zone[${fw_zone}].network)
-        for i in $origin_line
-        do
-            if [ "$i" = "$if_name" ];then
-                has_ifname=1
-            fi
-        done
-        if [ -n "$origin_line" ] && [ "$has_ifname" -eq 0 ];then
-            uci set firewall.@zone[${fw_zone}].network="${origin_line} ${if_name}"
-        elif [ -z "$origin_line" ];then
-            uci set firewall.@zone[${fw_zone}].network="${if_name}"
+    local old
+    old=$(uci -q get "$1") && [ "$old" = "$2" ] && return 0
+    uci -q set "$1=$2" || return 1
+    case "$1" in
+        network.*) network_reload_flag=1 ;;
+        dhcp.*) dhcp_reload_flag=1 ;;
+    esac
+}
+
+qm_default()
+{
+    uci -q get "$1" >/dev/null || qm_set "$1" "$2"
+}
+
+qm_dns()
+{
+    local key="network.$interface_name" current previous dns
+    current=$(uci -q get "$key.dns" || :)
+    previous=$(uci -q get "$key.qmodem_dns" || :)
+    if [ -n "$dns_list" ]; then
+        if [ "$current" != "$dns_list" ]; then
+            uci -q delete "$key.dns" || :
+            for dns in $dns_list; do
+                uci add_list "$key.dns=$dns" || return 1
+            done
+            network_reload_flag=1
         fi
-    else
-        uci add_list firewall.@zone[${fw_zone}].network=${if_name}
+        qm_set "$key.peerdns" 0
+        qm_set "$key.qmodem_dns" "$dns_list"
+    elif [ -n "$previous" ]; then
+        # 只清除 QModem 自己写入、且用户未另行修改的 DNS。
+        if [ "$current" = "$previous" ]; then
+            uci -q delete "$key.dns" || :
+            uci -q delete "$key.peerdns" || :
+        fi
+        uci -q delete "$key.qmodem_dns"
+        network_reload_flag=1
     fi
+    return 0
+}
+
+qm_wan()
+{
+    local zone wan="" members="" name
+    # 同时支持具名和匿名区域。已有归属优先，禁止重复加入其它区域。
+    for zone in $(uci -q show firewall | sed -n 's/^firewall\.\([^.]*\)=zone$/\1/p'); do
+        members=$(uci -q get "firewall.$zone.network" || :)
+        for name in $members; do
+            [ "$name" != "$1" ] || return 0
+        done
+        if [ "$(uci -q get "firewall.$zone.name")" = wan ]; then
+            wan=$zone
+        fi
+    done
+    if [ -z "$wan" ]; then
+        m_debug "no wan zone, keeping firewall configuration for $1"
+        return 0
+    fi
+    uci add_list "firewall.$wan.network=$1" || return 1
+    firewall_reload_flag=1
+}
+
+qm_interface_available()
+{
+    local key="network.$1" type
+    case "$1" in
+        ''|*[!a-zA-Z0-9_]*) return 1 ;;
+    esac
+    type=$(uci -q get "$key") || return 0
+    [ "$type" = interface ] &&
+        [ "$(uci -q get "$key.modem_config")" = "$modem_config" ] && return 0
+    m_debug "interface $1 does not belong to modem $modem_config"
+    return 1
+}
+
+qm_interface()
+{
+    local key="network.$1"
+    qm_set "$key" interface || return 1
+    qm_set "$key.modem_config" "$modem_config" || return 1
+    qm_set "$key.proto" "$2" || return 1
+    qm_set "$key.ifname" "$3" || return 1
+    qm_set "$key.device" "$3" || return 1
+    [ -z "$metric" ] || qm_set "$key.metric" "$metric" || return 1
+    qm_wan "$1"
+}
+
+qm_drop_interface()
+{
+    if [ "$(uci -q get "network.$1.modem_config")" = "$modem_config" ]; then
+        uci -q delete "network.$1" && network_reload_flag=1
+    fi
+    return 0
 }
 
 set_if()
 {
-    fw_reload_flag=0
-    dhcp_reload_flag=0
-    network_reload_flag=0
-    #check if exist
-    proto="dhcp"
-    protov6="dhcpv6"
-    case $manufacturer in
-        "quectel")
-            case $platform in
-                "unisoc")
-                    case $driver in
-                        "mbim")
-                            proto="none"
-                            protov6="none"
-                            ;;
-                        esac
-                    ;;
-            esac
-            ;; 
-        "fibocom")
-            case $platform in
-                "mediatek")
-                    proto="static"
-                    protov6="dhcpv6"
-                    ;;
-                esac
-            ;;
+    local network_reload_flag=0 dhcp_reload_flag=0 firewall_reload_flag=0
+    local proto=dhcp protov6=dhcpv6 netdev="$modem_netcard" v6dev
+    local v6="network.$interface6_name" relay="dhcp.$interface6_name"
+    case "$manufacturer:$platform:$driver" in
+        quectel:unisoc:mbim) proto=none; protov6=none ;;
+        fibocom:mediatek:*) proto=static ;;
     esac
-    case $pdp_type in
-        "ip")
-            env4="1"
-            env6="0"
-            ;;
-        "ipv6")
-            env4="0"
-            env6="1"
-            ;;
-        "ipv4v6")
-            env4="1"
-            env6="1"
-            ;;
+    case "$pdp_type" in
+        ip|ipv6|ipv4v6) ;;
+        *) m_debug "unknown PDP family, leaving interfaces unchanged"; return 0 ;;
     esac
-    interface=$(uci -q get network.$interface_name)
-    interfacev6=$(uci -q get network.$interface6_name)
-    if [ "$env4" -eq 1 ];then
-        if [ -z "$ineterface" ];then
-            uci set network.${interface_name}=interface
-            uci set network.${interface_name}.modem_config="${modem_config}"
-            uci set network.${interface_name}.proto="${proto}"
-            uci set network.${interface_name}.defaultroute='1'
-            uci set network.${interface_name}.metric="${metric}"
-            uci del network.${interface_name}.dns
-            if [ -n "$dns_list" ];then
-                uci set network.${interface_name}.peerdns='0'
-                for dns in $dns_list;do
-                    uci add_list network.${interface_name}.dns="${dns}"
-                done
-            else
-                uci del network.${interface_name}.peerdns
-            fi
-            local num=$(uci show firewall | grep "name='wan'" | wc -l)
-            local wwan_num=$(uci -q get firewall.@zone[$num].network | grep -w "${interface_name}" | wc -l)
-            if [ "$wwan_num" = "0" ]; then
-                append_to_fw_zone $num ${interface_name}
-            fi
-            network_reload_flag=1
-            firewall_reload_flag=1
-            m_debug "create interface $interface_name with proto $proto and metric $metric"
-        fi
-    else
-        if [ -n "$interface" ];then
-            uci delete network.${interface_name}
-            network_reload_flag=1
-            m_debug "delete interface $interface_name"
-        fi
+    if [ -n "$ethernet_5g" ] && [ -d "/sys/class/net/$ethernet_5g" ] &&
+       [ -n "$(handle_5gethernet)" ]; then
+        netdev=$ethernet_5g
     fi
-    if [ "$env6" -eq 1 ];then
-        if [ -z "$interfacev6" ];then
-            uci set network.lan.ipv6='1'
-            uci set network.lan.ip6assign='64'
-            uci set network.${interface6_name}='interface'
-            uci set network.${interface6_name}.modem_config="${modem_config}"
-            uci set network.${interface6_name}.proto="${protov6}"
-            uci set network.${interface6_name}.ifname="@${interface_name}"
-            uci set network.${interface6_name}.device="@${interface_name}"
-            uci set network.${interface6_name}.metric="${metric}"
-            
-            local wwan6_num=$(uci -q get firewall.@zone[$num].network | grep -w "${interface6_name}" | wc -l)
-            if [ "$wwan6_num" = "0" ]; then
-                append_to_fw_zone $num ${interface6_name}
+    [ -n "$netdev" ] || return 1
+    # 先检查两个接口的归属，避免别名覆盖 LAN，或 IPv6 冲突时留下未提交的 IPv4 修改。
+    qm_interface_available "$interface_name" || return 1
+    qm_interface_available "$interface6_name" || return 1
+    set_led net "$modem_config" "$netdev"
+    if [ "$pdp_type" != ipv6 ]; then
+        qm_interface "$interface_name" "$proto" "$netdev" || return 1
+        qm_default "network.$interface_name.defaultroute" 1
+        qm_dns || return 1
+        v6dev="@$interface_name"
+    else
+        qm_drop_interface "$interface_name"
+        v6dev=$netdev
+    fi
+    if [ "$pdp_type" != ip ]; then
+        if ! uci -q get "$v6" >/dev/null; then
+            qm_default network.lan.ipv6 1
+            # OpenWrt 新安装的 LAN 默认 /60 无法使用移动网络唯一的 /64。
+            if [ "$extend_prefix" = 1 ] && [ "$ra_master" != 1 ] &&
+               [ "$(uci -q get network.lan.ip6assign)" = 60 ] &&
+               [ "$network_bridge" != 1 ] && [ "$en_bridge" != 1 ]; then
+                qm_set network.lan.ip6assign 64
             fi
-            network_reload_flag=1
-            firewall_reload_flag=1
-            m_debug "create interface $interface6_name with proto $protov6 and metric $metric"
+            qm_default network.lan.ip6assign 64
         fi
-        if [ "$ra_master" = "1" ];then
-            uci set dhcp.${interface6_name}='dhcp'
-            uci set dhcp.${interface6_name}.interface="${interface6_name}"
-            uci set dhcp.${interface6_name}.ra='relay'
-            uci set dhcp.${interface6_name}.ndp='relay'
-            uci set dhcp.${interface6_name}.master='1'
-            uci set dhcp.${interface6_name}.ignore='1'
-            uci set dhcp.lan.ra='relay'
-            uci set dhcp.lan.ndp='relay'
-            uci set dhcp.lan.dhcpv6='relay'
-            dhcp_reload_flag=1
-        elif [ "$extend_prefix" = "1" ];then
-            uci set network.${interface6_name}.extendprefix=1
-            dhcpv6=$(uci -q get dhcp.${interface6_name})
-            if [ -n "$dhcpv6" ];then
-                uci delete dhcp.${interface6_name}
-                dhcp_reload_flag=1
-            fi
+        qm_interface "$interface6_name" "$protov6" "$v6dev" || return 1
+        if [ "$ra_master" = 1 ]; then
+            qm_set "$relay" dhcp
+            qm_set "$relay.interface" "$interface6_name"
+            qm_set "$relay.ra" relay
+            qm_set "$relay.ndp" relay
+            qm_set "$relay.master" 1
+            qm_set "$relay.ignore" 1
+            qm_set dhcp.lan.ra relay
+            qm_set dhcp.lan.ndp relay
+            qm_set dhcp.lan.dhcpv6 relay
         else
-            dhcpv6=$(uci -q get dhcp.${interface6_name})
-            if [ -n "$dhcpv6" ];then
-                uci delete dhcp.${interface6_name}
-                dhcp_reload_flag=1
+            if [ "$extend_prefix" = 1 ]; then
+                qm_set "$v6.extendprefix" 1
+                case "$_dial_modem_name:$driver:$pdp_type" in
+                    fm150*:qmi:ipv4v6)
+                        if [ "$network_bridge" != 1 ] && [ "$en_bridge" != 1 ]; then
+                            qm_default "$v6.reqaddress" none
+                            qm_default "$v6.reqprefix" no
+                        fi
+                        ;;
+                esac
+            elif [ "$(uci -q get "$v6.extendprefix")" = 1 ]; then
+                uci -q delete "$v6.extendprefix" && network_reload_flag=1
+            fi
+            if [ "$(uci -q get "$relay.interface")" = "$interface6_name" ] &&
+               [ "$(uci -q get "$relay.master")" = 1 ]; then
+                uci -q delete "$relay" && dhcp_reload_flag=1
             fi
         fi
     else
-        if [ -n "$interfacev6" ];then
-            uci delete network.${interface6_name}
-            network_reload_flag=1
-            dhcpv6=$(uci -q get dhcp.${interface6_name})
-            if [ -n "$dhcpv6" ];then
-                dhcp_reload_flag=1
-            fi
-            m_debug "delete interface $interface6_name"
-        fi
+        qm_drop_interface "$interface6_name"
     fi
-    
-    if [ "$network_reload_flag" -eq 1 ];then
-        uci commit network
-        ifup ${interface_name}
-        ifup ${interface6_name}
-        m_debug "network reload"
+    if [ "$network_reload_flag" = 1 ]; then
+        uci commit network && ubus call network reload || return 1
     fi
-    if [ "$firewall_reload_flag" -eq 1 ];then
-        uci commit firewall
-        /etc/init.d/firewall restart
-        m_debug "firewall reload"
+    if [ "$firewall_reload_flag" = 1 ]; then
+        uci commit firewall && /etc/init.d/firewall reload || return 1
     fi
-    if [ "$dhcp_reload_flag" -eq 1 ];then
-        uci commit dhcp
-        /etc/init.d/dhcp restart
-        m_debug "dhcp reload"
+    if [ "$dhcp_reload_flag" = 1 ]; then
+        uci commit dhcp && /etc/init.d/odhcpd reload || return 1
     fi
-
-
-    set_modem_netcard=$modem_netcard
-    if [ -z "$set_modem_netcard" ];then
-        m_debug "no netcard found"
+    # 重新启用之前被 ifdown 的接口，避免 ifup 重读整个网络并强制断开连接。
+    if [ "$pdp_type" != ipv6 ]; then
+        ubus call "network.interface.$interface_name" up >/dev/null 2>&1
     fi
-    ethernet_check=$(handle_5gethernet)
-    if [ -n "$ethernet_check" ] && [ -n "/sys/class/net/$ethernet_5g" ] && [ -n "$ethernet_5g" ];then
-        set_modem_netcard=$ethernet_5g
+    if [ "$pdp_type" != ip ]; then
+        ubus call "network.interface.$interface6_name" up >/dev/null 2>&1
     fi
-    #set led
-    set_led "net" $modem_config $set_modem_netcard
-    origin_netcard=$(uci -q get network.$interface_name.ifname)
-    origin_device=$(uci -q get network.$interface_name.device)
-    origin_metric=$(uci -q get network.$interface_name.metric)
-    origin_proto=$(uci -q get network.$interface_name.proto)
-    if [ "$origin_netcard" == "$set_modem_netcard" ] && [ "$origin_device" == "$set_modem_netcard" ] && [ "$origin_metric" == "$metric" ] && [ "$origin_proto" == "$proto" ];then
-        m_debug "interface $interface_name already set to $set_modem_netcard"
-    else
-        uci set network.${interface_name}.ifname="${set_modem_netcard}"
-        uci set network.${interface_name}.device="${set_modem_netcard}"
-        uci set network.${interface_name}.modem_config="${modem_config}"
-        if [ "$env4" -eq 1 ];then
-            uci set network.${interface_name}.proto="${proto}"
-            uci set network.${interface_name}.metric="${metric}"
-        fi
-        if [ "$env6" -eq 1 ];then
-            uci set network.${interface6_name}.proto="${protov6}"
-            uci set network.${interface6_name}.metric="${metric}"
-        fi
-        uci commit network
-        ifup ${interface_name}
-        m_debug "set interface $interface_name to $set_modem_netcard"
-    fi
+    return 0
 }
 
 flush_if()
@@ -592,15 +574,23 @@ flush_ip_cb()
 }
 
 dial(){
+    local dial_prepare=0
     update_config
     m_debug "modem_path=$modem_path,driver=$driver,interface=$interface_name,at_port=$at_port,using_sim_slot:$sim_slot,dns_list:$dns_list"
+    # 首次配置已有 APN 时立即检查。其余沿用 5 秒等待，给 SIM 初始化和 IMSI 查询留时间。
+    case "$_dial_modem_name:$driver:$modem_netcard" in
+        fm150*:qmi:wwan*|fm150*:qmi:rmnet*)
+            if [ "$network_bridge" != 1 ] && [ "$en_bridge" != 1 ] && [ -n "$apn" ]; then
+                check_dial_prepare || dial_prepare=$?
+            fi
+            ;;
+    esac
     while [ "$dial_prepare" != 1 ] ; do
         sleep 5
         update_config
-        check_dial_prepare
-        dial_prepare=$?
+        check_dial_prepare || dial_prepare=$?
     done
-    set_if
+    set_if || { m_debug "interface setup failed, aborting dial"; return 1; }
     m_debug "dialing $modem_path driver $driver"
     exec_pre_dial $modem_config
     case $driver in
@@ -716,6 +706,23 @@ hang()
             wwan_hang
             ;;
     esac
+    # FM150 QMI 重拨只停用本模块的接口，保留额外路由、DNS 等用户选项。
+    # 若改了接口别名，仍让原清理流程移除旧接口。
+    case "$_dial_modem_name:$driver" in
+        fm150*:qmi)
+            if [ "$network_bridge" != 1 ] && [ "$en_bridge" != 1 ] &&
+               [ "$state" = enabled ] && [ "$enable_dial" = 1 ] &&
+               [ "$(uci -q get "network.$interface_name.modem_config")" = "$modem_config" ]; then
+                if [ "$(uci -q get "network.$interface6_name.modem_config")" = "$modem_config" ]; then
+                    ifdown "$interface6_name"
+                fi
+                ifdown "$interface_name"
+                set_led net "$modem_config"
+                set_led sim "$modem_config" 0
+                return 0
+            fi
+            ;;
+    esac
     flush_if
 }
 
@@ -731,16 +738,80 @@ mhi_dial()
     qmi_dial
 }
 
+fm150_stack_ready()
+{
+    ip -4 addr show dev "$modem_netcard" scope global | grep -q 'inet ' &&
+    ip -4 route show default dev "$modem_netcard" | grep -q '^default ' &&
+    ip -6 addr show dev "$modem_netcard" scope global | grep -vE 'tentative|dadfailed|deprecated' | grep -q 'inet6 [23]' &&
+    ip -6 route show default dev "$modem_netcard" | grep -q '^default '
+}
+
+fm150_stop_cm()
+{
+    local n=0
+    [ -n "$cm_pid" ] || return 0
+    if kill -TERM "$cm_pid" 2>/dev/null; then
+        while [ "$n" -lt 3 ] && kill -0 "$cm_pid" 2>/dev/null; do
+            sleep 1
+            n=$((n+1))
+        done
+        [ "$n" -lt 3 ] || kill -KILL "$cm_pid" 2>/dev/null || :
+    fi
+    wait "$cm_pid" 2>/dev/null || :
+    cm_pid=
+}
+
+# FM150 的第二路 WDS 有时会等 120 秒。仅为本次 QMI 实例回退，保留 UCI 首选值。
+fm150_qmi_dial()
+{
+    local cm="$1" cm_pid="" family="-4 -6" elapsed limit=30
+    shift
+    trap 'trap "" TERM INT HUP; fm150_stop_cm; exit 0' TERM INT HUP
+    while :; do
+        if [ "$family" = "-4 -6" ]; then
+            # 上次拨号异常退出时，旧地址和路由可能仍在。只清理本模组的数据口。
+            ip addr flush dev "$modem_netcard" scope global
+            ubus call "network.interface.$interface6_name" up >/dev/null 2>&1
+        fi
+        m_debug "FM150 QMI $modem_netcard starting $family"
+        "$cm" $family "$@" &
+        cm_pid=$!
+        if [ "$family" = "-4 -6" ]; then
+            elapsed=0
+            while [ "$elapsed" -lt "$limit" ] && kill -0 "$cm_pid" 2>/dev/null; do
+                sleep 1
+                elapsed=$((elapsed+1))
+                fm150_stack_ready && break
+            done
+            if ! kill -0 "$cm_pid" 2>/dev/null || ! fm150_stack_ready; then
+                m_debug "FM150 QMI dual stack unavailable after ${elapsed}s, falling back to IPv4"
+                fm150_stop_cm
+                ifdown "$interface6_name"
+                # CM 被强制结束时无法自行撤销它配置的地址和默认路由。
+                ip -6 route flush default dev "$modem_netcard"
+                ip -6 addr flush dev "$modem_netcard" scope global
+                family="-4"
+                continue
+            fi
+            m_debug "FM150 QMI dual stack ready in ${elapsed}s"
+        fi
+        wait "$cm_pid"
+        cm_pid=
+        m_debug "FM150 QMI exited, retrying $family"
+        sleep 3
+    done
+}
+
 qmi_dial()
 {
-    cmd_line="quectel-CM"
-    [ -e "/usr/bin/quectel-CM-M" ] && cmd_line="quectel-CM-M" && tom_modified=1
+    local cm="quectel-CM" family
+    [ -e "/usr/bin/quectel-CM-M" ] && cm="quectel-CM-M" && tom_modified=1
     case $pdp_type in
-        "ip") cmd_line="$cmd_line -4" ;;
-        "ipv6") cmd_line="$cmd_line -6" ;;
-        "ipv4v6") cmd_line="$cmd_line -4 -6" ;;
-        *) cmd_line="$cmd_line -4 -6" ;;
+        "ip") family="-4" ;;
+        "ipv6") family="-6" ;;
+        *) family="-4 -6" ;;
     esac
+    cmd_line=""
 
     if [ "$network_bridge" = "1" ]; then
         cmd_line="$cmd_line -b"
@@ -788,10 +859,20 @@ qmi_dial()
         [ -n "$metric" ] && cmd_line="$cmd_line"
     fi
     cmd_line="$cmd_line -f $log_file"
+    case "$_dial_modem_name:$driver:$pdp_type:$modem_netcard" in
+        fm150*:qmi:ipv4v6:wwan*|fm150*:qmi:ipv4v6:rmnet*)
+            if [ "$network_bridge" != 1 ] && [ "$en_bridge" != 1 ]; then
+                fm150_qmi_dial "$cm" $cmd_line
+                return
+            fi
+            ;;
+    esac
+    cmd_line="$cm $family$cmd_line"
     while true; do
-        m_debug "dialing: $cmd_line"
+        m_debug "dialing $cm $family on $modem_netcard"
         $cmd_line
         m_debug "quectel-CM exited, retrying dial"
+        sleep 3
     done
 }
 
@@ -1256,7 +1337,7 @@ at_dial_monitor()
                 if [ "$pdp_type" = "ipv4v6" ]; then
                     local ifup_time=$(ubus call network.interface.$interface6_name status 2>/dev/null | jsonfilter -e '@.uptime' 2>/dev/null || echo 0)
                     local origin_device=$(uci -q get network.$interface_name.device 2>/dev/null || echo "")
-                    [ "$ifup_time" -lt 5 ] && continue
+                    [ "$ifup_time" -lt 5 ] && { sleep 2; continue; }
                     rdisc6 $origin_device &
                     ndisc6 fe80::1 $origin_device &
                 fi

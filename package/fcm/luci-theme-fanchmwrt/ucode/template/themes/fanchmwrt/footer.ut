@@ -20,14 +20,16 @@
 		</footer>
 		<script>
 		(function() {
-			/* 主题菜单脚本带独立版本号, 避免浏览器缓存旧版 menu-fanchmwrt.js 导致菜单不更新 */
+			/* 菜单与主题 CSS 使用同一包版本。L.require 同步生成 URL，随后立即还原 LuCI 版本。 */
 			var rv = L.env.resource_version;
-			L.env.resource_version = (rv ? rv + '-' : '') + 'fanchmwrt-7';
-			L.require('menu-fanchmwrt').then(function() {
+			try {
+				L.env.resource_version = (rv ? rv + '-' : '') + 'fanchmwrt-{# PKG_VERSION #}';
+				L.require('menu-fanchmwrt').catch(function(err) {
+					console.error('Failed to load menu-fanchmwrt', err);
+				});
+			} finally {
 				L.env.resource_version = rv;
-			}, function() {
-				L.env.resource_version = rv;
-			});
+			}
 		})();
 		</script>
 		{% endif %}

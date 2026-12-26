@@ -1531,6 +1531,27 @@ header {
 	text-align: center;
 }
 
+/* 缓存的旧菜单使用无类名的六列。标签和读数分行，频段占两列，隐藏小区。 */
+.top-cellular > div:not([class]) {
+	min-width: 0;
+	text-align: center;
+	font-size: 13px;
+}
+
+.top-cellular > div:not([class]) > span {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.top-cellular > div:not([class]):nth-child(2) {
+	grid-column: span 2;
+}
+
+.top-cellular > div:not([class]):nth-child(3) {
+	display: none;
+}
+
 .top-cellular .cell-network, .top-cellular .cell-power {
 	display: flex;
 	align-items: center;
@@ -1676,6 +1697,22 @@ header {
 	}
 }
 
+/* 较窄的单行顶栏只保留可点击的导航和当前页。 */
+@media (min-width: 1280px) and (max-width: 1699px) {
+	body[data-board="zhixin,zx7981pm"] .top_navbar_context .breadcrumb {
+		flex-wrap: wrap;
+	}
+
+	body[data-board="zhixin,zx7981pm"] .top_navbar_context .breadcrumb li:not(:last-child)::after {
+		padding: 0;
+		margin: 0 4px;
+	}
+
+	body[data-board="zhixin,zx7981pm"] .top_navbar_context .breadcrumb li:not(:last-child):not(:has(a)) {
+		display: none;
+	}
+}
+
 @media (max-width: 1279px) {
 	body[data-board="zhixin,zx7981pm"] .top-navbar-content {
 		flex-wrap: wrap;
@@ -1722,6 +1759,12 @@ header {
 	.top-cellular .cell-stat .cell-grade:not(:empty) {
 		margin-left: 3px;
 		padding: 1px 3px;
+	}
+
+	.top-cellular > div:not([class]):first-child,
+	.top-cellular > div:not([class]):nth-child(4) {
+		grid-column: span 2;
+		border: 0;
 	}
 }
 

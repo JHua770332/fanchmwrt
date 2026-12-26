@@ -2,7 +2,30 @@
 const fs = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
-const source = fs.readFileSync('package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/resources/menu-fanchmwrt.js', 'utf8');
+const themeDir = 'package/fcm/luci-theme-fanchmwrt';
+const source = fs.readFileSync(themeDir + '/htdocs/luci-static/resources/menu-fanchmwrt.js', 'utf8');
+const footer = fs.readFileSync(themeDir + '/ucode/template/themes/fanchmwrt/footer.ut', 'utf8');
+
+async function testMenuCache() {
+  const script = footer.match(/<script>([\s\S]*?)<\/script>/)[1];
+  for (const version of ['26.360.01234~abcdef0', '26.360.01235~abcdef1']) {
+    for (const fail of [false, true]) {
+      const env = { resource_version: 'luci-base' };
+      const requests = [];
+      const L = { env, async require(name) {
+        requests.push([name, env.resource_version]);
+        if (fail) throw new Error('offline');
+      } };
+      vm.runInNewContext(script.replace('{# PKG_VERSION #}', version), { L });
+      assert.deepEqual(requests, [['menu-fanchmwrt', 'luci-base-fanchmwrt-' + version]]);
+      assert.equal(env.resource_version, 'luci-base');
+      // A completed menu request must not overwrite a subsequent module's version.
+      env.resource_version = 'other';
+      await Promise.resolve();
+      assert.equal(env.resource_version, 'other');
+    }
+  }
+}
 const jobs = new Set();
 const poll = {
   add(fn, period) { assert.equal(period, 5); jobs.add(fn); },
@@ -36,6 +59,7 @@ const theme = vm.runInNewContext('(function() {' + source + '})()', {
 });
 
 async function test() {
+  await testMenuCache();
   theme.renderCategoryNav();
   assert.equal(jobs.size, 0);
   assert.ok(!document.body.nav.some(n => n.attrs?.class === 'top-cellular'));

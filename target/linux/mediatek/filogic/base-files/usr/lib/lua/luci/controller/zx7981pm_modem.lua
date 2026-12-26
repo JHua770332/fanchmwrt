@@ -94,7 +94,7 @@ local function read_modem_info()
 	local info = {
 		name = uci:get("qmodem", "@modem-device[0]", "name") or "",
 		manufacturer = uci:get("qmodem", "@modem-device[0]", "manufacturer") or "",
-		network = uci:get("qmodem", "@modem-device[0]", "network") or "usb0",
+		network = uci:get("qmodem", "@modem-device[0]", "network") or "",
 		at_port = uci:get("qmodem", "@modem-device[0]", "at_port") or "",
 		present = false,
 		vidpid = "",

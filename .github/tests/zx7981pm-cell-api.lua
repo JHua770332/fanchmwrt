@@ -107,6 +107,7 @@ task, pid, running = {id = "123-45", phase = "connecting", target = "1"}, "45\n"
 modem.api_simset()
 assert(not response.ok and started == 2)
 modem.api_status()
+assert(response.modem.network == "", "missing interface must not default to usb0")
 assert(response.stat.busy == 1 and response.switch.phase == "connecting" and response.cfg.simsel == "0")
 running = false
 modem.api_status()

@@ -29,6 +29,7 @@ local AUTO_JSON = "/tmp/zx7981pm-simauto.json"
 local CFG_JSON  = "/tmp/zx7981pm-simcfg.json"
 local AUTO_LOG  = "/tmp/zx7981pm-simauto.log"
 local CFG_LOG   = "/tmp/zx7981pm-simcfg.log"
+local SWITCH_JSON = "/tmp/zx7981pm-simswitch.json"
 local SIM_LOG   = "/tmp/zx7981pm-sim.log"
 
 function index()
@@ -157,7 +158,9 @@ function api_cell()
 	local slot = ({ ["0"] = "卡槽 1", ["1"] = "卡槽 2" })[tostring(s.slotval)]
 	local code = tonumber(s.code)
 	if code ~= 12 then
-		local states = { [0] = "无卡", [2] = "锁定", [3] = "锁定", [98] = "失效", [99] = "无卡", [100] = "异常" }
+		if code == 101 then return reply({ ok = false, state = "待核对" }) end
+		if code == 102 then return reply({ ok = false, state = "重试中" }) end
+		local states = { [0] = "无卡", [2] = "锁定", [3] = "锁定", [98] = "失效", [99] = "无卡", [100] = "异常", [103] = "读卡异常" }
 		return reply({ ok = false, slot = slot, state = states[code] })
 	end
 	reply({
@@ -167,19 +170,35 @@ function api_cell()
 	})
 end
 
+local function switching()
+	local pid = (fs.readfile("/tmp/zx7981pm-sim.pid") or ""):match("^(%d+)")
+	return pid and fs.access("/proc/" .. pid)
+end
+
 -- GET admin/modem/simslot_status
 function api_status()
-	local out = util.exec(SIMSTAT .. " 2>/dev/null") or ""
+	http.header("Cache-Control", "no-store")
+	local out = util.exec(SIMSTAT .. " --cached 2>/dev/null") or ""
 	local stat = nil
 	if out:match("^%s*{") then
 		stat = json.parse(out)
 	end
 	if type(stat) ~= "table" then
-		stat = { busy = 0, code = "", text = "状态接口无响应", slot = "", slotval = "", iccid = "", run = 0 }
+		stat = { busy = 0, code = "", text = "等待读取模组状态", slot = "", slotval = "" }
 	end
 
+	local task = read_json_file(SWITCH_JSON)
 	local uci = require("luci.model.uci").cursor()
 	local cfg = read_cfg(uci)
+	local running = { checking = true, switching = true, connecting = true, restoring = true }
+	if task and running[task.phase] and tonumber(stat.busy) ~= 1 then
+		-- 进程异常退出后不能一直显示切换中。复查锁，避免采样时恰好启动任务。
+		if switching() then
+			stat = { busy = 1, code = "", text = "正在切换卡槽" }
+		else
+			task.phase, task.reason = "failed", "切换进程已中断，请检查卡槽和网络"
+		end
+	end
 
 	-- simauto 开关未开时状态文件会被守护删掉, 这里显式给 enabled=0
 	local auto_state = read_json_file(AUTO_JSON)
@@ -195,6 +214,7 @@ function api_status()
 	reply({
 		ok = true,
 		stat = stat,
+		switch = task,
 		cfg = cfg,
 		auto = auto_state,
 		simcfg = cfg_state,
@@ -215,6 +235,7 @@ end
 
 -- POST admin/modem/simslot_set  slot=0|1
 function api_simset()
+	if switching() then return reply_error("切卡进行中，请稍后再试") end
 	local slot = http.formvalue("slot")
 	if slot ~= "0" and slot ~= "1" then
 		reply_error("卡槽参数无效")
@@ -223,26 +244,24 @@ function api_simset()
 
 	local uci = ensure_config()
 	local cur = norm_slot(uci:get(SIM_CFG, SIM_SEC, "simsel"))
-	if cur == slot then
-		reply({ ok = true, noop = true, current = cur })
-		return
+	local expected = http.formvalue("from")
+	if expected and expected ~= cur then
+		return reply_error("当前卡槽已变化，请刷新后重新选择")
+	end
+	if cur == slot and http.formvalue("retry") ~= "1" then
+		return reply_error("已经选择此卡槽，请刷新状态")
 	end
 
-	uci:set(SIM_CFG, SIM_SEC, "simsel", slot)
-	local ok, err = uci:commit(SIM_CFG)
-	if ok == false then
-		reply_error("保存配置失败: " .. tostring(err or ""))
-		return
-	end
-	-- 清掉状态缓存, 避免切卡完成前页面显示旧卡信息
-	os.remove("/tmp/zx7981pm-simstat.cache")
-	-- 后台切卡 (GPIO + AT+CFUN 重读卡), 脚本自持 /tmp/zx7981pm-sim.lock, 前端轮询 busy
-	os.execute(SIMSWITCH .. " " .. slot .. " >/dev/null 2>&1 &")
-	reply({ ok = true, current = slot })
+	-- 配置由持锁脚本在验证后提交。响应仅表示任务已受理。
+	local out = util.exec(SIMSWITCH .. " --start " .. slot .. " " .. cur .. " 2>/dev/null") or ""
+	local id = out:match("^(%d+%-%d+)%s*$")
+	if not id then return reply_error("已有切卡任务或启动失败，请刷新状态后重试") end
+	reply({ ok = true, id = id, target = slot })
 end
 
 -- POST admin/modem/simslot_auto
 function api_autosave()
+	if switching() then return reply_error("切卡进行中，请稍后再试") end
 	local simauto = http.formvalue("simauto")
 	local down = tonumber(http.formvalue("simauto_down"))
 	local s0 = http.formvalue("simauto_s0")
@@ -257,6 +276,9 @@ function api_autosave()
 	if not down or down ~= math.floor(down) or down < 2 or down > 20 then
 		reply_error("掉线切卡周期必须在 2~20 之间")
 		return
+	end
+	if simauto == "1" and s0 == "0" and s1 == "0" then
+		return reply_error("请至少勾选一个参与自动切换的卡槽")
 	end
 	if (s0 ~= "0" and s0 ~= "1") or (s1 ~= "0" and s1 ~= "1") then
 		reply_error("参与切卡的卡槽参数无效")
@@ -317,6 +339,7 @@ end
 
 -- POST admin/modem/simslot_cfg  slot, roam, n79, ft, ftband, ftstart, ftend
 function api_cfgsave()
+	if switching() then return reply_error("切卡进行中，请稍后再试") end
 	local slot = http.formvalue("slot")
 	if slot ~= "0" and slot ~= "1" then
 		reply_error("卡槽参数无效")

@@ -16,15 +16,18 @@ refresh_test_cache() {
 sim_norm_slot() { echo 0; }
 sim_ucfg() { echo 0; }
 sim_slot_name() { echo test; }
-sim_gpio_value() { echo 0; }
+sim_gpio_value() { echo "${gpio:-0}"; }
 sim_lock_alive() { [ -e "$work/switching" ]; }
-sim_modem_get_simslot() { echo 0; }
+sim_io_acquire() { return 0; }
+sim_ucfg_default() { echo "$2"; }
+sim_modem_qslot_for() { echo 0; }
+sim_modem_get_simslot() { echo "${interface:-0}"; }
 sim_iface_up() { return 0; }
 sim_modem_is_fibocom() { [ "$vendor" = fibocom ]; }
 sim_at() {
 	touch "$work/read-at"
 	case "$1" in
-		'AT+CPIN?') echo '+CPIN: READY' ;;
+		'AT+CPIN?') echo "${pin:-+CPIN: READY}" ;;
 		'AT+GTCCINFO?'|'AT+QENG="servingcell"') cat "$work/cell" ;;
 		'AT+GTCAINFO?') printf '%s\n' "$ca" ;;
 	esac
@@ -116,6 +119,24 @@ check_cell 'NR5G-NSA|78||636666|0|-98|-9|15' <<'EOF'
 +QENG: "NR5G-NSA",460,00,0,-90,15,-11,636666,78
 EOF
 
+# Mismatched GPIO/internal slots must not publish the other card's data.
+for kind in gpio interface pin error; do
+	rm -f "$work/cache"
+	case "$kind" in
+		gpio) export gpio=1; code=101 ;;
+		interface) export interface=1; code=101 ;;
+		pin) export pin='+CME ERROR: 100'; code=102 ;;
+		error) export pin='ERROR'; code=103 ;;
+	esac
+	sh "$work/simstat" | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+assert s["code"] == sys.argv[1] and not s["iccid"] and not s["operator"] and not s["run"], s
+' "$code"
+	cached | python3 -c 'import sys,json; assert json.load(sys.stdin)["code"] == sys.argv[1]' "$code"
+	unset gpio interface pin
+done
+
 # A cold toolbar request returns immediately. The next poll sees the background result.
 rm -f "$work/cache"
 touch "$work/allow-refresh"
@@ -126,3 +147,5 @@ for i in 1 2 3 4 5; do
 done
 cached | python3 -c 'import json, sys; assert json.load(sys.stdin)["rat"] == "NR5G-NSA"'
 echo 'SIM status cache and serving cells OK'
+
+python3 .github/tests/zx7981pm-simswitch.py

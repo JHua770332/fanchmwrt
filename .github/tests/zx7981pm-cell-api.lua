@@ -55,3 +55,63 @@ for k, v in pairs(fields) do cache[k] = v end
 fields.ok, fields.slot = true, "卡槽 1"
 check(cache, fields)
 print("Cell status route, SIM readiness and response fields OK")
+
+check({ busy = 0, code = "101", slotval = "1" }, { ok = false, state = "待核对" })
+check({ busy = 0, code = "102", slotval = "0" }, { ok = false, state = "重试中" })
+
+-- A POST only starts a worker. It must never update the saved slot itself.
+local form, task, pid, running, started, startResult = {}, nil, nil, false, 0, "123-45\n"
+local fs = package.loaded["nixio.fs"]
+fs.access = function(path)
+	return path == "/etc/config/zx7981pm_sim" or (path == "/proc/45" and running)
+end
+fs.readfile = function(path)
+	if path == "/tmp/zx7981pm-simswitch.json" then return task end
+	if path == "/tmp/zx7981pm-sim.pid" then return pid end
+end
+package.loaded["luci.model.uci"] = {
+	cursor = function()
+		return { get = function(_, section, _, key)
+			if section == "zx7981pm_sim" and not key then return "main" end
+			if key == "simsel" then return "0" end
+		end }
+	end,
+}
+package.loaded["luci.http"].formvalue = function(k) return form[k] end
+package.loaded["luci.jsonc"].parse = function(raw)
+	if raw == "{}" then return status end
+	return raw
+end
+package.loaded["luci.util"].exec = function(cmd)
+	if cmd == "/usr/bin/zx7981pm-simswitch --start 1 0 2>/dev/null" then
+		started = started + 1
+		return startResult
+	end
+	if cmd == "/usr/bin/zx7981pm-simstat --cached 2>/dev/null" then return "{}" end
+	assert(cmd == "lsusb 2>/dev/null" or cmd == "date +%Y 2>/dev/null", cmd)
+	return ""
+end
+for _, invalid in ipairs({{slot = "2"}, {slot = "0"}, {slot = "1", from = "1"}}) do
+	form = invalid
+	modem.api_simset()
+	assert(not response.ok and started == 0)
+end
+form = {slot = "1", from = "0"}
+modem.api_simset()
+assert(response.ok and response.id == "123-45" and response.target == "1" and started == 1)
+startResult = ""
+modem.api_simset()
+assert(not response.ok and started == 2)
+status = {busy = 0}
+task, pid, running = {id = "123-45", phase = "connecting", target = "1"}, "45\n", true
+modem.api_simset()
+assert(not response.ok and started == 2)
+modem.api_status()
+assert(response.stat.busy == 1 and response.switch.phase == "connecting" and response.cfg.simsel == "0")
+running = false
+modem.api_status()
+assert(response.switch.phase == "failed" and response.switch.reason:find("中断"))
+form = {simauto = "1", simauto_down = "4", simauto_s0 = "0", simauto_s1 = "0"}
+modem.api_autosave()
+assert(not response.ok and response.error:find("至少"))
+print("SIM switch receipt, stale requests, interrupted workers and conflicting settings OK")

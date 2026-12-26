@@ -200,7 +200,10 @@ update_config()
         [ -z "$username" ] && config_get username $modem_config username
         [ -z "$password" ] && config_get password $modem_config password
         [ -z "$auth" ] && config_get auth $modem_config auth
-        [ -z "$pin" ] && config_get pincode $modem_config pincode
+        # ZX7981PM 的两张实体卡独立设置 PIN，不能拿卡 1 的 PIN 尝试卡 2。
+        if [ "$board" != "zhixin,zx7981pm" ] && [ -z "$pincode" ]; then
+            config_get pincode $modem_config pincode
+        fi
         ;;
         *)
             config_get apn $modem_config apn

@@ -37,7 +37,6 @@
 
 . /usr/lib/zx7981pm-sim.sh
 
-LOCK=/tmp/zx7981pm-simcfg.lock
 ST=/tmp/zx7981pm-simcfg.state
 JSON=/tmp/zx7981pm-simcfg.json
 LOG=/tmp/zx7981pm-simcfg.log
@@ -58,7 +57,18 @@ at() { sim_at "$1" "${2:-5}" 2>/dev/null; }
 
 case "$1" in tick|apply) MODE=$1 ;; *) echo "用法: $0 tick|apply"; exit 1 ;; esac
 
+# ---- 前置条件 ----
+up=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+[ "${up:-0}" -lt "$BOOT_GRACE" ] && exit 0
+if sim_lock_alive; then exit 0; fi
+
+wait_seconds=0
+[ "$MODE" != apply ] || wait_seconds=30
+sim_io_acquire "$wait_seconds" || exit 0
+sim_lock_alive && exit 0
+
 cur=$(sim_norm_slot "$(sim_ucfg simsel)")
+[ "$(sim_gpio_value)" = "$(sim_ucfg_default "sim_gpio_s$cur" "$cur")" ] || exit 0
 
 R=$(sim_ucfg "simcfg_roam_$cur")
 case "$R" in 0|1) ;; *) R="" ;; esac
@@ -84,20 +94,6 @@ if [ -z "$R" ] && [ -z "$F" ] && [ -z "$N" ] && [ "${S_LOCK#lock:}" = "$S_LOCK" 
 	[ -n "$S_SLOT$S_ROAM$S_LOCK" ] && { S_SLOT=""; S_ROAM=""; S_LOCK=""; save; }
 	exit 0
 fi
-
-# ---- 前置条件 ----
-up=$(cut -d. -f1 /proc/uptime 2>/dev/null)
-[ "${up:-0}" -lt "$BOOT_GRACE" ] && exit 0
-if sim_lock_alive; then exit 0; fi
-
-n=0
-while ! mkdir "$LOCK" 2>/dev/null; do
-	if [ -d "$LOCK" ] && [ -n "$(find "$LOCK" -maxdepth 0 -mmin +3 2>/dev/null)" ]; then rmdir "$LOCK" 2>/dev/null; continue; fi
-	[ "$MODE" = "tick" ] && exit 0
-	n=$((n + 1)); [ $n -gt 30 ] && exit 0
-	sleep 1
-done
-trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
 
 now=$(date +%s)
 
@@ -308,6 +304,7 @@ want_rec=""
 [ -n "$want_lock" ] && { [ "$want_lock" = "reset" ] && want_rec=reset || want_rec="lock:$want_lock"; }
 
 if alive; then
+	[ "$(sim_modem_get_simslot)" = "$(sim_modem_qslot_for "$cur")" ] || exit 0
 	# 漫游
 	if [ -n "$R" ] && { [ "$S_ROAM" != "$R" ] || [ $verify = 1 ]; }; then
 		do_roam "$R" || fail=1

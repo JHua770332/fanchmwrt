@@ -1,126 +1,246 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-#
-# zx7981pm-simswitch —— ZX7981PM 双卡槽实际切卡脚本
-#
-# 用法: zx7981pm-simswitch <slot>      slot: 0=卡槽1(SIM1), 1=卡槽2(SIM2)
-#       zx7981pm-simswitch            不传参时取 uci zx7981pm_sim.main.simsel
-#
-# 切卡步骤 (参考固件 fm350sim.sh 的 GPIO + QUIMSLOT + CFUN 方式, 适配本机):
-#   1. 切 GPIO15 (5gsim) 到目标卡槽 (硬件 SIM 切换 mux)
-#   2. 模组内部 SIM 接口保持 AT+QUIMSLOT=1 (RM500U 的第二个 SIM 接口未接卡)
-#   3. AT+CFUN=0 -> sleep 3 -> AT+CFUN=1, 让模组重新上电读卡 (~10-20s 恢复)
-#   4. 轮询 AT+CPIN? 直到 READY (最多 90s, 失败只记日志不阻塞)
-#   5. 若 QModem 未自动重拨, 触发 /etc/init.d/qmodem_network redial
-#
-# 切卡期间持有 /tmp/zx7981pm-sim.lock (目录 + pid), simstat/simauto/simcfg 看到活锁会等待。
-# 环境变量 ZX7981PM_SIMSW_NOAT=1 时只写 GPIO 不发 AT (调试/无模组时用)。
-
+# 直接运行 <0|1>，或由 LuCI 用 --start <目标槽> <预期原槽> 异步启动。
+# 整个切换和恢复共用一把锁。只有验证完硬件、SIM 和网络，才保存选择。
 . /usr/lib/zx7981pm-sim.sh
 
 LOG=/tmp/zx7981pm-sim.log
+STATE=/tmp/zx7981pm-simswitch.json
+DIAL=/etc/init.d/qmodem_network
+GPIO=/sys/class/gpio/5gsim/value
+SIM_AT_TRIES=2
+ID="$(date +%s)-$$"
 log() {
 	echo "$(date '+%F %T') $*" >> "$LOG"
 	logger -t zx7981pm-simswitch "$*" 2>/dev/null
-	if [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 16384 ]; then
-		tail -n 60 "$LOG" > "$LOG.n" 2>/dev/null && mv "$LOG.n" "$LOG" 2>/dev/null
+	if [ "$(wc -c < "$LOG")" -gt 16384 ]; then
+		tail -n 60 "$LOG" > "$LOG.n" && mv "$LOG.n" "$LOG"
 	fi
 }
+
+# 只写固定文案和受控字段。卡号在本进程中比较，不写入日志或进度文件。
+progress() {
+	printf '{"id":"%s","from":"%s","target":"%s","phase":"%s","reason":"%s","ts":%s}\n' \
+		"$ID" "$FROM" "$TARGET" "$1" "$2" "$(date +%s)" > "$STATE.tmp" &&
+		mv "$STATE.tmp" "$STATE"
+}
+
+if [ "$1" = "--start" ]; then
+	case "$2:$3" in [01]:[01]) ;; *) exit 1 ;; esac
+	"$0" "$2" "$3" "$ID" </dev/null >/dev/null 2>&1 &
+	worker=$!
+	# 只有真正持锁并写入了本次任务的进程才算受理。
+	for wait in 1 2 3 4; do
+		if grep -qF "\"id\":\"$ID\"" "$STATE" 2>/dev/null; then echo "$ID"; exit 0; fi
+		kill -0 "$worker" 2>/dev/null || break
+		sleep 1
+	done
+	exit 1
+fi
 
 case "$1" in
 	0|1) TARGET=$1 ;;
 	"") TARGET=$(sim_norm_slot "$(sim_ucfg simsel)") ;;
-	*) echo "用法: $0 <0|1>"; exit 1 ;;
+	*) exit 1 ;;
+esac
+case "$3" in
+	'') ;;
+	*[!0-9-]*) exit 1 ;;
+	*) ID=$3 ;;
 esac
 
-# 切卡互斥: 等前一次切卡结束 (最多 60s)
-if ! sim_lock_acquire 60; then
-	log "等待切卡锁超时, 放弃本次切卡(slot $TARGET)"
-	exit 1
-fi
-
-# 取 GPIO / 模组内部 SIM 接口映射:
-#   真机实测 (FM150-AE): 卡槽1 -> 5gsim=0, 卡槽2 -> 5gsim=1
-#   模组内部接口由 sim_modem_qslot_for 按厂商换算 (Fibocom: 卡槽1=0/卡槽2=1;
-#   Quectel: 沿用 uci sim_qslot_sN, 默认 1)
-if [ "$TARGET" = "1" ]; then
-	GPIO_VAL=$(sim_ucfg_default sim_gpio_s1 1)
-else
-	GPIO_VAL=$(sim_ucfg_default sim_gpio_s0 0)
-fi
-QSLOT=$(sim_modem_qslot_for "$TARGET")
-
+sim_lock_acquire || exit 2
+SAVED=$(sim_norm_slot "$(sim_ucfg simsel)")
+[ -z "$2" ] || [ "$SAVED" = "$2" ] || exit 2
+FROM=$SAVED
 OLD_GPIO=$(sim_gpio_value)
-log "开始切卡: 目标 $(sim_slot_name "$TARGET") (simsel=$TARGET), 5gsim $OLD_GPIO -> $GPIO_VAL, QUIMSLOT=$QSLOT"
+G0=$(sim_ucfg_default sim_gpio_s0 0)
+G1=$(sim_ucfg_default sim_gpio_s1 1)
+case "$G0:$G1" in
+	0:1|1:0)
+		[ "$OLD_GPIO" = "$G0" ] && FROM=0
+		[ "$OLD_GPIO" = "$G1" ] && FROM=1 ;;
+esac
+progress checking || exit 1
 
-# 1) GPIO 切换 SIM mux
-if [ -d /sys/class/gpio/5gsim ] || [ -e /sys/class/gpio/5gsim/value ]; then
-	echo "$GPIO_VAL" > /sys/class/gpio/5gsim/value 2>/dev/null
-	[ -n "$(sim_gpio_value)" ] || echo 1 > /sys/class/gpio/export 2>/dev/null
-else
-	for g in 15; do
-		[ -d "/sys/class/gpio/gpio$g" ] || echo $g > /sys/class/gpio/export 2>/dev/null
-	done
-	[ -e /sys/class/gpio/5gsim/value ] && echo "$GPIO_VAL" > /sys/class/gpio/5gsim/value 2>/dev/null
-fi
-echo "$TARGET" > /tmp/zx7981pm_sim_sel 2>/dev/null
-NEW_GPIO=$(sim_gpio_value)
-log "5gsim GPIO 写入完成: 当前值 ${NEW_GPIO:-?}"
+fail() {
+	log "$1"
+	progress failed "$1"
+	exit 1
+}
 
-if [ "${ZX7981PM_SIMSW_NOAT:-0}" = "1" ]; then
-	log "ZX7981PM_SIMSW_NOAT=1, 跳过 AT 操作"
+gpio_for() {
+	if [ "$1" = 1 ]; then echo "$G1"; else echo "$G0"; fi
+}
+write_gpio() {
+	[ -w "$GPIO" ] && echo "$1" > "$GPIO" && [ "$(sim_gpio_value)" = "$1" ]
+}
+clear_cache() {
+	rm -f "$SIM_CACHE" /tmp/zx7981pm_cellinfo.json
+}
+
+case "$G0:$G1" in 0:1|1:0) ;; *) fail "卡槽 GPIO 映射无效，未切换" ;; esac
+case "$OLD_GPIO" in 0|1) ;; *) fail "无法读取卡槽 GPIO，未切换" ;; esac
+if [ "${ZX7981PM_SIMSW_NOAT:-0}" = 1 ]; then
+	clear_cache
+	write_gpio "$(gpio_for "$TARGET")" || fail "GPIO 写入失败"
+	progress debug
 	exit 0
 fi
 
-# 2) 模组内部 SIM 接口固定 SIM1 (Quectel AT+QUIMSLOT=1 / Fibocom AT+GTDUALSIM=1), 再 CFUN=0/1 重新读卡
-sleep 1
-CUR_QSLOT=$(sim_modem_get_simslot)
-if [ -n "$CUR_QSLOT" ] && [ "$CUR_QSLOT" != "$QSLOT" ]; then
-	R=$(sim_modem_set_simslot "$QSLOT")
-	log "SIM 内部接口切换 -> $QSLOT ($CUR_QSLOT -> $QSLOT): $(echo "$R" | tr '\n' ' ' | cut -c1-60)"
-fi
+sim_io_acquire 30 || fail "模组正在读取或应用配置，请稍后重试"
 
-R=$(sim_at 'AT+CFUN=0' 6)
-log "AT+CFUN=0: $(echo "$R" | tr '\n' ' ' | cut -c1-60)"
-sleep 3
-if sim_cfun_on; then
-	log "AT+CFUN=1 成功"
-else
-	log "AT+CFUN=1 多次未成功, 继续尝试读卡"
-fi
-
-# 3) 轮询 CPIN 直到 READY (模组重新读卡需要 10~30s)
-i=0
-PIN_OK=0
-CODE=""
-while [ $i -lt 30 ]; do
-	sleep 3
-	PIN=$(sim_at 'AT+CPIN?' 4)
-	case "$PIN" in
-		*"+CPIN: READY"*) PIN_OK=1; CODE=12; break ;;
-		*"CME ERROR: 10"*|*"not inserted"*) CODE=0 ;;
-		*"CME ERROR: 1"[2-9]*) CODE=100 ;;
-	esac
-	i=$((i + 1))
-done
-
-if [ "$PIN_OK" = "1" ]; then
+card_id() {
+	local value
 	if sim_modem_is_fibocom; then
-		ICCID=$(sim_at 'AT+ICCID' 4 | sed -n 's/^+ICCID: *//p' | head -1 | tr -cd '0-9A-Za-z')
+		value=$(sim_at 'AT+ICCID' 4 | sed -n 's/^+ICCID: *//p' | head -1)
 	else
-		ICCID=$(sim_at 'AT+QCCID' 4 | sed -n 's/^+QCCID: *//p' | head -1 | tr -cd '0-9A-Za-z')
+		value=$(sim_at 'AT+QCCID' 4 | sed -n 's/^+QCCID: *//p' | head -1)
 	fi
-	# 更新状态缓存 (如果缓存指纹与新卡槽一致, 下一轮直接回新数据)
-	log "切卡完成: $(sim_slot_name "$TARGET") SIM READY, ICCID=${ICCID:-?}"
+	printf '%s\n' "$value" | tr -d '" \r' | grep -E '^[0-9]{18,22}[Ff]?$' | sed 's/[Ff]$//'
+}
+
+# 读回内部卡槽和实际卡号，检测模组仍在使用原卡、或切回时仍在使用目标卡。
+read_card() {
+	local slot=$1 expected=$2 until pin cid misses=0
+	until=$(( $(sim_uptime) + 60 ))
+	ERROR="模组读卡超时"
+	while [ "$(sim_uptime)" -lt "$until" ]; do
+		sleep 3
+		pin=$(sim_at 'AT+CPIN?' 4)
+		case "$pin" in
+			*"+CPIN: READY"*)
+				misses=0
+				[ "$(sim_gpio_value)" = "$(gpio_for "$slot")" ] || { ERROR="GPIO 回读与目标不符"; return 1; }
+				[ "$(sim_modem_get_simslot)" = "$expected" ] || { ERROR="模组未切换到指定 SIM 接口"; continue; }
+				cid=$(card_id)
+				[ -n "$cid" ] || { ERROR="无法读取 SIM 卡号"; continue; }
+				if [ -n "$OLD_ID" ]; then
+					if [ "$slot:$expected" = "$FROM:$OLD_QSLOT" ]; then
+						[ "$cid" = "$OLD_ID" ] || { ERROR="未读回原卡"; continue; }
+					elif [ "$cid" = "$OLD_ID" ]; then
+						ERROR="仍然读到原卡"; continue
+					fi
+				fi
+				ACTIVE_ID=$cid
+				return 0 ;;
+			*"+CPIN: SIM PIN"*|*"+CPIN: SIM PUK"*|*SIMLOCK*|*"CME ERROR: 11"|*"CME ERROR: 12")
+				ERROR="SIM 卡已锁定"; return 1 ;;
+			*"CME ERROR: 10"|*"not inserted"*|*"NOT INSERTED"*)
+				misses=$((misses + 1))
+				[ "$misses" -lt 5 ] || { ERROR="未检测到 SIM 卡"; return 1; } ;;
+			*"CME ERROR: 13"|*"CME ERROR: 15") ERROR="SIM 读卡失败"; return 1 ;;
+			*ERROR) ERROR="模组读卡失败，请检查是否插卡"; misses=0 ;;
+			*) misses=0 ;;
+		esac
+	done
+	return 1
+}
+
+# 重拨可能重置模组。在提交或报告已恢复前重新核对实际的卡。
+verify_card() {
+	local slot=$1 expected=$2 attempt
+	for attempt in 1 2 3; do
+		[ "$(sim_gpio_value)" = "$(gpio_for "$slot")" ] &&
+			[ "$(sim_modem_get_simslot)" = "$expected" ] &&
+			sim_at 'AT+CPIN?' 4 | grep -q '^+CPIN: READY' &&
+			[ "$(card_id)" = "$ACTIVE_ID" ] && return 0
+		sleep 1
+	done
+	return 1
+}
+
+activate() {
+	local slot=$1 expected=$2 response
+	log "切换到$(sim_slot_name "$slot")，检查 GPIO 和模组接口"
+	write_gpio "$(gpio_for "$slot")" || { ERROR="卡槽 GPIO 写入或回读失败"; return 1; }
+	sleep 1
+	if [ "$(sim_modem_get_simslot)" != "$expected" ]; then
+		response=$(sim_modem_set_simslot "$expected")
+		case "$response" in *OK*) ;; *) ERROR="模组拒绝切换 SIM 接口"; return 1 ;; esac
+	fi
+	response=$(sim_at 'AT+CFUN=0' 6)
+	sleep 3
+	sim_cfun_on || { ERROR="模组未能恢复射频"; return 1; }
+	case "$response" in *OK*) ;; *) ERROR="模组未确认重新读卡"; return 1 ;; esac
+	read_card "$slot" "$expected"
+}
+
+reconnect() {
+	local until
+	if [ -x "$DIAL" ] && [ "$(uci -q get qmodem.main.enable_dial)" != 0 ] &&
+	   [ "$(uci -q get "qmodem.$MODEM.enable_dial")" != 0 ] &&
+	   [ "$(uci -q get "qmodem.$MODEM.state")" != disabled ]; then
+		# redial 接收 modem-device 段名，可能与网络接口别名不同。
+		"$DIAL" redial "$MODEM" 8>&- 9>&- >/dev/null 2>&1 || log "重拨命令返回错误，继续检查蜂窝连通性"
+	fi
+	until=$(( $(sim_uptime) + 60 ))
+	while [ "$(sim_uptime)" -lt "$until" ]; do
+		sleep 3
+		sim_online "$IFACE" && return 0
+	done
+	return 1
+}
+
+save_slot() {
+	if [ "$1" != "$SAVED" ]; then
+		uci -q set "$SIM_CFG_NAME.$SIM_CFG_SECTION.simsel=$1" && uci -q commit "$SIM_CFG_NAME" ||
+			{ uci -q revert "$SIM_CFG_NAME.$SIM_CFG_SECTION.simsel"; return 1; }
+	fi
+	echo "$1" > /tmp/zx7981pm_sim_sel
+	return 0
+}
+
+restore() {
+	local reason=$1 result=restored
+	log "${reason}，尝试恢复$(sim_slot_name "$FROM")"
+	progress restoring "$reason"
+	if ! activate "$FROM" "$OLD_QSLOT"; then
+		fail "${reason}。恢复原卡失败，$ERROR"
+	fi
+	reconnect || result=restored_offline
+	verify_card "$FROM" "$OLD_QSLOT" || fail "${reason}。重拨后无法确认已恢复原卡"
+	save_slot "$FROM" || fail "${reason}。已读回原卡，但保存原卡槽失败"
+	progress "$result" "$reason"
+	log "已读回$(sim_slot_name "$FROM")，恢复结果 $result"
+	[ "$reason" = "未检测到 SIM 卡" ] && exit 3
+	exit 1
+}
+
+IFACE=$(sim_cell_iface)
+MODEM=$(uci -q get "network.$IFACE.modem_config")
+MODEM=${MODEM:-$IFACE}
+OLD_QSLOT=$(sim_modem_get_simslot)
+QSLOT=$(sim_modem_qslot_for "$TARGET")
+case "$OLD_QSLOT:$QSLOT" in [012]:[012]) ;; *) fail "无法确认模组 SIM 接口，未切换" ;; esac
+if [ "$SAVED" = "$TARGET" ] && [ "$FROM" = "$TARGET" ] && [ "$OLD_QSLOT" = "$QSLOT" ]; then
+	fail "当前已是目标卡槽，未重复切换"
+fi
+OLD_ID=$(card_id)
+WAS_ONLINE=0
+sim_online "$IFACE" && WAS_ONLINE=1
+if [ -z "$OLD_ID" ] && { [ "$WAS_ONLINE" = 1 ] || sim_at 'AT+CPIN?' 4 | grep -q '^+CPIN: READY'; }; then
+	OLD_ID=$(card_id)
+	[ -n "$OLD_ID" ] || fail "无法核对原卡身份，保留当前连接"
+fi
+
+clear_cache
+progress switching
+activate "$TARGET" "$QSLOT" || restore "$ERROR"
+progress connecting
+if reconnect; then
+	result=done
+elif [ "$WAS_ONLINE" = 1 ]; then
+	restore "新卡重拨后未检测到网络"
 else
-	log "切卡后 90s 内未读到 SIM (状态码 ${CODE:-未知}), 请检查该卡槽是否插卡"
+	result=offline
 fi
-
-# 4) 通知 QModem 重新拨号 (若 at_dial_monitor 已自动重拨, 这里再触发一次可加速恢复)
-if [ -x /etc/init.d/qmodem_network ]; then
-	IFACE=$(sim_cell_iface)
-	( /etc/init.d/qmodem_network redial "$IFACE" >/dev/null 2>&1 & ) 
-	log "已触发 qmodem_network redial $IFACE"
+verify_card "$TARGET" "$QSLOT" || restore "重拨后无法确认目标卡"
+save_slot "$TARGET" || restore "保存卡槽配置失败"
+progress "$result"
+if [ "$result" = offline ]; then
+	log "原卡未检测到网络，已保留$(sim_slot_name "$TARGET")，仍未检测到网络"
+	exit 4
 fi
-
+log "$(sim_slot_name "$TARGET") 已读卡，蜂窝联网检测通过"
 exit 0

@@ -116,3 +116,5 @@ async function test() {
   console.log('Cellular navbar, carrier, grades, slot state and polling OK');
 }
 test().catch(err => { console.error(err); process.exitCode = 1; });
+
+require('./zx7981pm-simslot.js');

@@ -75,6 +75,18 @@ update_sim_slot()
 	. /lib/functions.sh
 	board=$(board_name)
 	case $board in
+		zhixin,zx7981pm)
+			# 两个实体卡槽可以共用模组 SIM1。重拨验证期间 simsel 还是原卡。
+			local gpio g0 g1
+			gpio=$(cat /sys/class/gpio/5gsim/value 2>/dev/null)
+			g0=$(uci -q get zx7981pm_sim.main.sim_gpio_s0)
+			g1=$(uci -q get zx7981pm_sim.main.sim_gpio_s1)
+			case "${g0:-0}:${g1:-1}:$gpio" in
+				0:1:0|1:0:1) sim_slot=1 ;;
+				0:1:1|1:0:0) sim_slot=2 ;;
+				*) at_get_slot ;;
+			esac
+			;;
 		HC,HC-G80*)
 			sim_pin="/sys/class/gpio/sim/value"
 			sim_pin_value=$(cat $sim_pin)

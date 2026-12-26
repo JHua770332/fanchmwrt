@@ -17,7 +17,8 @@
 
 SIM_CFG_NAME="zx7981pm_sim"
 SIM_CFG_SECTION="main"
-SIM_LOCK_DIR="/tmp/zx7981pm-sim.lock"
+SIM_LOCK_PID="/tmp/zx7981pm-sim.pid"
+SIM_IO_LOCK="/tmp/zx7981pm-sim.io"
 SIM_CACHE="/tmp/zx7981pm-simstat.cache"
 SIM_AT_PORT=""
 
@@ -48,38 +49,36 @@ sim_slot_name() {
 	esac
 }
 
-# ---------------- 切卡互斥锁 (目录 + pid 文件, 持锁进程不存在视为残留锁) ----------------
+# BusyBox flock 随文件描述符关闭自动解锁。PID 只供页面和轮询判断切卡进度。
 sim_lock_alive() {
 	local p
-	[ -d "$SIM_LOCK_DIR" ] || return 1
-	p=$(cat "$SIM_LOCK_DIR/pid" 2>/dev/null)
+	p=$(cat "$SIM_LOCK_PID" 2>/dev/null)
 	case "$p" in ''|*[!0-9]*) return 1 ;; esac
-	[ -d "/proc/$p" ] && return 0
-	return 1
+	kill -0 "$p" 2>/dev/null
 }
 
 sim_lock_acquire() {
-	local w=${1:-0} i=0
-	while ! mkdir "$SIM_LOCK_DIR" 2>/dev/null; do
-		if sim_lock_alive; then
-			[ "$w" -le 0 ] && return 1
-			[ "$i" -ge "$w" ] && return 1
-			i=$((i + 1))
-			sleep 1
-		else
-			rm -rf "$SIM_LOCK_DIR" 2>/dev/null
-			sleep 1
-		fi
-	done
-	echo $$ > "$SIM_LOCK_DIR/pid" 2>/dev/null
-	trap 'sim_lock_release' EXIT INT TERM
-	return 0
+	exec 9>/tmp/zx7981pm-sim.switch
+	flock -n 9 || return 1
+	echo $$ > "$SIM_LOCK_PID" || return 1
+	trap 'rm -f "$SIM_LOCK_PID"' EXIT
+	trap 'exit 1' INT TERM
 }
 
-sim_lock_release() {
-	[ -d "$SIM_LOCK_DIR" ] || return 0
-	[ "$(cat "$SIM_LOCK_DIR/pid" 2>/dev/null)" = "$$" ] && rm -rf "$SIM_LOCK_DIR" 2>/dev/null
-	return 0
+# 切卡、采集和下发配置共用串口锁。普通轮询不等待，切卡优先于下一次采集。
+sim_io_acquire() {
+	local left=$1
+	[ -n "$SIM_IO_LOCK" ] || return 1
+	exec 8>"$SIM_IO_LOCK"
+	while ! flock -n 8; do
+		[ "$left" -gt 0 ] || return 1
+		left=$((left - 1))
+		sleep 1
+	done
+}
+
+sim_uptime() {
+	cut -d. -f1 /proc/uptime
 }
 
 # ---------------- AT 口 ----------------
@@ -113,7 +112,7 @@ sim_at_raw() {
 # "[ERR]Failed to run operation 1", 这里自动重试几次。
 sim_at() {
 	local cmd=$1 tmo=${2:-4} i=0 out
-	while [ $i -lt 4 ]; do
+	while [ $i -lt "${SIM_AT_TRIES:-4}" ]; do
 		out=$(sim_at_raw "$cmd" "$tmo")
 		case "$out" in
 			*"Failed to run operation"*)
@@ -132,7 +131,7 @@ sim_at() {
 # AT+CFUN=1 重试
 sim_cfun_on() {
 	local i=0 r
-	while [ $i -lt 6 ]; do
+	while [ $i -lt 3 ]; do
 		sleep 1
 		r=$(sim_at 'AT+CFUN=1' 8)
 		case "$r" in *OK*) return 0 ;; esac
@@ -146,9 +145,9 @@ sim_cfun_on() {
 # 兼容: Quectel RM500U (2c7c) / Fibocom FM150-AE (2cb7) 等
 sim_modem_vendor() {
 	local v
-	v=$(uci -q get 'qmodem.@modem-device[0].manufacturer' 2>/dev/null)
+	v=$(uci -q get 'qmodem.@modem-device[0].manufacturer' 2>/dev/null | tr 'A-Z' 'a-z')
 	if [ -z "$v" ]; then
-		v=$(uci -q get 'qmodem.@modem-device[0].name' 2>/dev/null)
+		v=$(uci -q get 'qmodem.@modem-device[0].name' 2>/dev/null | tr 'A-Z' 'a-z')
 		case "$v" in
 			fm150*|fm160*|fm350*|fm650*|fm190*|nl6*) v=fibocom ;;
 			rm500*|rm520*|rm510*|ec2*|eg2*) v=quectel ;;
@@ -276,7 +275,19 @@ sim_iface_up() {
 	ifstatus "$ifc" 2>/dev/null | grep -q '"up": true'
 }
 
+# 强制从蜂窝设备探测，避免 LAN/WAN 的默认路由给出假阳性。
+sim_online() {
+	local status dev addr
+	status=$(ifstatus "$1" 2>/dev/null) || return 1
+	[ "$(printf '%s' "$status" | jsonfilter -e '@.up')" = true ] || return 1
+	dev=$(printf '%s' "$status" | jsonfilter -e '@.l3_device')
+	[ -n "$dev" ] || return 1
+	addr=$(sim_ucfg_default pingaddr 119.29.29.29)
+	ping -c 1 -W 3 -I "$dev" "$addr" >/dev/null 2>&1 ||
+		ping -c 1 -W 3 -I "$dev" 223.5.5.5 >/dev/null 2>&1
+}
+
 # GPIO 当前逻辑值 (0/1)
 sim_gpio_value() {
-	cat /sys/class/gpio/5gsim/value 2>/dev/null | tr -cd '01'
+	cat /sys/class/gpio/5gsim/value 2>/dev/null
 }

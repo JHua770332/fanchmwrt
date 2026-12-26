@@ -11,7 +11,7 @@
 #     就能拿到新数据, 不会被慢 AT 卡住。
 #   - --cached: 顶栏只取同卡槽缓存, 缺失或超时也只在后台读 AT。
 #   - 粘滞兜底: 真去读却读空(AT 口被占/超时)时, 回 STALE_OK 秒内同一卡槽的旧缓存。
-#   - 切卡互斥: /tmp/zx7981pm-sim.lock 被活进程持有(切卡脚本运行中)时, 直接回报 busy=1。
+#   - 切卡互斥: /tmp/zx7981pm-sim.pid 对应进程存活(切卡脚本运行中)时, 直接回报 busy=1。
 #
 # 输出字段均为受控值(数字/中文/ASCII 字母数字), 不含引号与反斜杠, 故不做 JSON 转义。
 # 同时写 /tmp/zx7981pm_cellinfo.json (ts + serving.rsrp 等) 供自动切卡判断信号强度。
@@ -21,13 +21,14 @@
 CACHE_TTL=15
 STALE_OK=120
 ATTMO=3
-REFRESH_LOCK="/tmp/zx7981pm-simstat.refresh.lock"
 
 [ "$1" = "--refresh" ] && IS_REFRESH=1 || IS_REFRESH=0
 
 SEL=$(sim_norm_slot "$(sim_ucfg simsel)")
 SLOT=$(sim_slot_name "$SEL")
 GPIO=$(sim_gpio_value)
+case "$GPIO" in 0|1) ;; *) GPIO="" ;; esac
+EXPECTED=$(sim_ucfg_default "sim_gpio_s$SEL" "$SEL")
 
 emit_busy() {
 	printf '{"busy":1,"code":"","text":"正在切换卡槽,请稍候…","slot":"%s","slotval":"%s","gpio":"%s","iccid":"","imei":"","imsi":"","operator":"","rsrp":"","rsrq":"","sinr":"","band":"","rat":"","arfcn":"","pci":"","bw":"","run":0,"qslot":"","ts":%s}\n' \
@@ -38,20 +39,16 @@ read_cache() {
 	c_ts=""; c_sel=""; c_json=""
 	if [ -f "$SIM_CACHE" ]; then
 		IFS='|' read -r c_ts c_sel c_json < "$SIM_CACHE" 2>/dev/null
+		# GPIO 改变后即刻丢弃旧卡数据，保留与实测值一致的待核对提示。
+		case "$c_json" in
+			*'"gpio":"'"$GPIO"'"'*) ;;
+			*'"gpio":'*) c_json="" ;;
+		esac
 	fi
 	now=$(date +%s)
 	cache_age=999999
 	case "$c_ts" in ''|*[!0-9]*) ;; *) cache_age=$((now - c_ts)) ;; esac
 	[ "$cache_age" -ge 0 ] || cache_age=999999
-}
-
-refresh_alive() {
-	local p
-	[ -d "$REFRESH_LOCK" ] || return 1
-	p=$(cat "$REFRESH_LOCK/pid" 2>/dev/null)
-	case "$p" in ''|*[!0-9]*) return 1 ;; esac
-	[ -d "/proc/$p" ] && return 0
-	return 1
 }
 
 # 切卡进行中: 只回"切换中", 不发 AT, 不碰缓存
@@ -78,42 +75,21 @@ if [ "$IS_REFRESH" = "0" ]; then
 		c_json=""
 	fi
 	if [ -n "$c_json" ] || [ "$1" = "--cached" ]; then
-		if ! refresh_alive; then
-			( /usr/bin/zx7981pm-simstat --refresh </dev/null >/dev/null 2>&1 & )
-		fi
+		( /usr/bin/zx7981pm-simstat --refresh </dev/null >/dev/null 2>&1 & )
 		printf '%s\n' "${c_json:-null}"
 		exit 0
 	fi
 fi
 
-# ---------- 需要真读 AT: 抢刷新锁 (同一时刻只允许一个读 AT 的进程) ----------
-if ! mkdir "$REFRESH_LOCK" 2>/dev/null; then
-	if refresh_alive; then
-		# 别的进程正在读: 等同槽缓存; 没有就等它结束 (最多 20 秒)
-		n=0
-		while refresh_alive && [ $n -lt 20 ]; do
-			sleep 1; n=$((n + 1))
-		done
-		read_cache
-		if [ "$c_sel" = "$SEL" ] && [ -n "$c_json" ]; then
-			[ "$IS_REFRESH" = "1" ] && exit 0
-			printf '%s\n' "$c_json"
-			exit 0
-		fi
-		if refresh_alive; then
-			# 还在读且没有可用的缓存: 如实回无响应 (不并发读 AT)
-			[ "$IS_REFRESH" = "1" ] && exit 0
-			printf '{"busy":0,"code":"","text":"正在读取模组状态,请稍候…","slot":"%s","slotval":"%s","gpio":"%s","iccid":"","imei":"","imsi":"","operator":"","rsrp":"","rsrq":"","sinr":"","band":"","rat":"","arfcn":"","pci":"","bw":"","run":0,"qslot":"","ts":%s}\n' \
-				"$SLOT" "$SEL" "${GPIO:-}" "$(date +%s)"
-			exit 0
-		fi
-	else
-		rm -rf "$REFRESH_LOCK" 2>/dev/null
-		mkdir "$REFRESH_LOCK" 2>/dev/null || exit 0
-	fi
+# 其他采集或配置任务正在读写串口时，下一轮再试。
+if ! sim_io_acquire 0; then
+	[ "$IS_REFRESH" = 1 ] || printf 'null\n'
+	exit 0
 fi
-echo $$ > "$REFRESH_LOCK/pid" 2>/dev/null
-trap 'rm -rf "$REFRESH_LOCK" 2>/dev/null' EXIT INT TERM
+if sim_lock_alive || [ "$(sim_norm_slot "$(sim_ucfg simsel)")" != "$SEL" ]; then
+	[ "$IS_REFRESH" = 1 ] || emit_busy
+	exit 0
+fi
 
 # 抢到锁后再看一次缓存 (刚被别的刷新进程更新过就直接用)
 read_cache
@@ -133,8 +109,10 @@ case "$PIN" in
 	*"+CPIN: READY"*) CODE=12 ;;
 	*"+CPIN: SIM PIN"*|*"+CPIN: SIM PUK"*|*"+CPIN: PH-"*) CODE=2 ;;
 	*"SIMLOCK"*) CODE=3 ;;
-	*"CME ERROR: 10"*|*"not inserted"*) CODE=0 ;;
-	*"CME ERROR: 1"[2-9]*|*"CME ERROR: 13"*|*"CME ERROR: 14"*) CODE=100 ;;
+	*"CME ERROR: 11"|*"CME ERROR: 12") CODE=2 ;;
+	*"CME ERROR: 10"|*"not inserted"*|*"NOT INSERTED"*) CODE=0 ;;
+	*"CME ERROR: 13"|*"CME ERROR: 15") CODE=100 ;;
+	*"CME ERROR: 14") CODE=10 ;;
 esac
 
 # Fibocom 的 +GTCCINFO:、制式标题和小区记录可在同一行或分行返回。
@@ -253,9 +231,6 @@ read_modem_info() {
 	# IMSI
 	v=$(sim_at 'AT+CIMI' "$ATTMO" | tr -cd '0-9\n' | grep -E '^[0-9]{14,16}$' | head -1)
 	[ -n "$v" ] && IMSI=$v
-	# 模组内部 SIM 接口 (Quectel: AT+QUIMSLOT? / Fibocom: AT+GTDUALSIM?)
-	v=$(sim_modem_get_simslot)
-	[ -n "$v" ] && QSLOT=$v
 	# 运营商
 	v=$(sim_at 'AT+COPS?' "$ATTMO")
 	OPERATOR=$(echo "$v" | sed -n 's/^+COPS: *[0-9]*,[0-9]*,"\([^"]*\)".*/\1/p' | head -1)
@@ -280,63 +255,70 @@ read_modem_info() {
 	fi
 }
 
-if [ -n "$CODE" ]; then
+QSLOT=$(sim_modem_get_simslot)
+if [ "$GPIO" != "$EXPECTED" ] || { [ -n "$QSLOT" ] && [ "$QSLOT" != "$(sim_modem_qslot_for "$SEL")" ]; }; then
+	CODE=101
+	SLOT="待核对"
+elif [ -z "$CODE" ] && [ -n "$QSLOT" ] && printf '%s\n' "$PIN" | grep -qx 'ERROR'; then
+	# FM150 空槽可只返回 ERROR，不能当成模组完全无响应或直接断定无卡。
+	CODE=103
+elif [ -n "$CODE" ]; then
 	# 读到状态: 读取模组信息 (有卡时再读 ICCID)
 	read_modem_info
 	case "$CODE" in
 		1|11|12)
 			if sim_modem_is_fibocom; then
-			ICCID=$(sim_at 'AT+ICCID' "$ATTMO" | sed -n 's/^+ICCID: *//p' | head -1 | tr -cd '0-9A-Za-z')
-		else
-			ICCID=$(sim_at 'AT+QCCID' "$ATTMO" | sed -n 's/^+QCCID: *//p' | head -1 | tr -cd '0-9A-Za-z')
-		fi
+				ICCID=$(sim_at 'AT+ICCID' "$ATTMO" | sed -n 's/^+ICCID: *//p' | head -1 | tr -cd '0-9A-Za-z')
+			else
+				ICCID=$(sim_at 'AT+QCCID' "$ATTMO" | sed -n 's/^+QCCID: *//p' | head -1 | tr -cd '0-9A-Za-z')
+			fi
 			;;
 	esac
 fi
 
-if [ -n "$CODE" ]; then
-	run=0
-	sim_iface_up && run=1
-	now=$(date +%s)
-	# 状态码文案 (与参考固件 simstat.sh 一致)
-	case "$CODE" in
-		0)   TEXT="SIM卡未插入" ;;
-		1)   TEXT="SIM卡已插入" ;;
-		2)   TEXT="SIM卡被锁(需要 PIN/PUK)" ;;
-		3)   TEXT="SIMLOCK 锁定" ;;
-		10)  TEXT="卡文件正在初始化" ;;
-		11)  TEXT="卡初始化完成(可接入网络)" ;;
-		12)  TEXT="SIM卡正常工作" ;;
-		98)  TEXT="卡物理失效(PUK锁死或卡损坏)" ;;
-		99)  TEXT="卡已移除" ;;
-		100) TEXT="卡错误(初始化失败)" ;;
-		*)   TEXT="未知状态码 $CODE" ;;
-	esac
-	json=$(printf '{"busy":0,"code":"%s","text":"%s","slot":"%s","slotval":"%s","gpio":"%s","iccid":"%s","imei":"%s","imsi":"%s","operator":"%s","rsrp":"%s","rsrq":"%s","sinr":"%s","band":"%s","rat":"%s","arfcn":"%s","pci":"%s","bw":"%s","run":%s,"qslot":"%s","ts":%s}' \
-		"$CODE" "$TEXT" "$SLOT" "$SEL" "${GPIO:-}" "$ICCID" "$IMEI" "$IMSI" "$OPERATOR" "$RSRP" "$RSRQ" "$SINR" "$BAND" "$RAT" "$ARFCN" "$PCI" "$BW" "$run" "$QSLOT" "$now")
-	printf '%s|%s|%s\n' "$now" "$SEL" "$json" > "$SIM_CACHE.tmp" 2>/dev/null && mv "$SIM_CACHE.tmp" "$SIM_CACHE" 2>/dev/null
-	# 小区信息供自动切卡判断 RSRP
-	if [ -n "$RSRP" ]; then
-		printf '{"ts":%s,"serving":{"rsrp":%s,"rsrq":%s,"sinr":%s,"band":"%s","rat":"%s","arfcn":%s}}\n' \
-			"$now" "$RSRP" "${RSRQ:-0}" "${SINR:-0}" "$BAND" "$RAT" "${ARFCN:-0}" > /tmp/zx7981pm_cellinfo.json.tmp 2>/dev/null && \
-			mv /tmp/zx7981pm_cellinfo.json.tmp /tmp/zx7981pm_cellinfo.json 2>/dev/null
-	fi
-	[ "$IS_REFRESH" = "1" ] && exit 0
-	printf '%s\n' "$json"
+if sim_lock_alive || [ "$(sim_norm_slot "$(sim_ucfg simsel)")" != "$SEL" ]; then
+	[ "$IS_REFRESH" = 1 ] || emit_busy
 	exit 0
 fi
 
-# 2) 读空: 粘滞兜底 (同一卡槽、STALE_OK 秒内的旧缓存)
-read_cache
-if [ "$c_sel" = "$SEL" ] && [ -n "$c_json" ] && [ "$cache_age" -le "$STALE_OK" ]; then
-	[ "$IS_REFRESH" = "1" ] && exit 0
-	printf '%s\n' "$c_json"
+# 串口短时忙时继续用同槽缓存，冷启动也给页面一个可重试的明确结果。
+if [ -z "$CODE" ] && [ "$c_sel" = "$SEL" ] && [ -n "$c_json" ] && [ "$cache_age" -le "$STALE_OK" ]; then
+	[ "$IS_REFRESH" = 1 ] || printf '%s\n' "$c_json"
 	exit 0
 fi
-
+[ -n "$CODE" ] || CODE=102
+run=0
+case "$CODE" in
+	101|102|103) rm -f /tmp/zx7981pm_cellinfo.json ;;
+	*) sim_iface_up && run=1 ;;
+esac
+now=$(date +%s)
+# 状态码文案 (与参考固件 simstat.sh 一致)
+case "$CODE" in
+	0)   TEXT="SIM卡未插入" ;;
+	1)   TEXT="SIM卡已插入" ;;
+	2)   TEXT="SIM卡被锁(需要 PIN/PUK)" ;;
+	3)   TEXT="SIMLOCK 锁定" ;;
+	10)  TEXT="卡文件正在初始化" ;;
+	11)  TEXT="卡初始化完成(可接入网络)" ;;
+	12)  TEXT="SIM卡正常工作" ;;
+	98)  TEXT="卡物理失效(PUK锁死或卡损坏)" ;;
+	99)  TEXT="卡已移除" ;;
+	100) TEXT="卡错误(初始化失败)" ;;
+	101) TEXT="卡槽与配置不一致，请重新选择" ;;
+	102) TEXT="未读到 SIM 状态，正在重试" ;;
+	103) TEXT="SIM 读卡异常，请检查是否插卡" ;;
+	*)   TEXT="未知状态码 $CODE" ;;
+esac
+json=$(printf '{"busy":0,"code":"%s","text":"%s","slot":"%s","slotval":"%s","gpio":"%s","iccid":"%s","imei":"%s","imsi":"%s","operator":"%s","rsrp":"%s","rsrq":"%s","sinr":"%s","band":"%s","rat":"%s","arfcn":"%s","pci":"%s","bw":"%s","run":%s,"qslot":"%s","ts":%s}' \
+	"$CODE" "$TEXT" "$SLOT" "$SEL" "${GPIO:-}" "$ICCID" "$IMEI" "$IMSI" "$OPERATOR" "$RSRP" "$RSRQ" "$SINR" "$BAND" "$RAT" "$ARFCN" "$PCI" "$BW" "$run" "$QSLOT" "$now")
+printf '%s|%s|%s\n' "$now" "$SEL" "$json" > "$SIM_CACHE.tmp" 2>/dev/null && mv "$SIM_CACHE.tmp" "$SIM_CACHE" 2>/dev/null
+# 小区信息供自动切卡判断 RSRP
+if [ -n "$RSRP" ]; then
+	printf '{"ts":%s,"serving":{"rsrp":%s,"rsrq":%s,"sinr":%s,"band":"%s","rat":"%s","arfcn":%s}}\n' \
+		"$now" "$RSRP" "${RSRQ:-0}" "${SINR:-0}" "$BAND" "$RAT" "${ARFCN:-0}" > /tmp/zx7981pm_cellinfo.json.tmp 2>/dev/null && \
+		mv /tmp/zx7981pm_cellinfo.json.tmp /tmp/zx7981pm_cellinfo.json 2>/dev/null
+fi
 [ "$IS_REFRESH" = "1" ] && exit 0
-
-# 3) 实在读不到: 如实回报无响应
-printf '{"busy":0,"code":"","text":"未读到状态(模组无响应)","slot":"%s","slotval":"%s","gpio":"%s","iccid":"","imei":"","imsi":"","operator":"","rsrp":"","rsrq":"","sinr":"","band":"","rat":"","arfcn":"","pci":"","bw":"","run":0,"qslot":"","ts":%s}\n' \
-	"$SLOT" "$SEL" "${GPIO:-}" "$(date +%s)"
+printf '%s\n' "$json"
 exit 0

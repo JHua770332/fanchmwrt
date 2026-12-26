@@ -1832,11 +1832,6 @@
         $text.text(formatMemory(usedKB));
     }
 
-    function randomWalk(cur, step){
-        var n = cur + (Math.random() - 0.5) * step;
-        return Math.max(0, n);
-    }
-
     function isMobileDashboard() {
         var narrowScreen = window.matchMedia ?
             window.matchMedia('(max-width: 768px)').matches : window.innerWidth <= 768;
@@ -2681,7 +2676,7 @@
             $('#app-count').text('0').attr('title', '0');
         }
         
-        if(traffic.interface && traffic.traffic){
+        if(Array.isArray(traffic.traffic)){
             updateInterfaceTraffic(traffic);
         }
         
@@ -3143,47 +3138,6 @@
         return selectedInterval;
     }
     
-    function loadTrafficData(){
-        var newInterface = 'wan';
-        if(newInterface !== currentInterface){
-            currentInterface = newInterface;
-            updateTrafficTitle(currentInterface);
-
-            if(up.length === 0){
-                up = [];
-                down = [];
-                curUp = 2e7;
-                curDown = 5e7;
-                for(var i=0; i<TRAFFIC_SAMPLE_POINTS; i++){
-                    up.push(0);
-                    down.push(0);
-                }
-            }
-        }
-        curUp = randomWalk(curUp, 8e6);
-        curDown = randomWalk(curDown, 12e6);
-        up.push(curUp);
-        down.push(curDown);
-        up.shift();
-        down.shift();
-        
-        var maxValue = Math.max.apply(Math, up.concat(down));
-        
-        var interval = calculateYAxisInterval(maxValue);
-        
-        var suggestedMax = interval * 6;
-        
-        lineWan.setOption({ 
-            yAxis: {
-                interval: interval,
-                max: suggestedMax
-            },
-            series:[{data:up},{data:down}] 
-        });
-        
-        updateWanRealtimeRate(curUp, curDown);
-    }
-    
     function updateTrafficTitle(interfaceName){
         var $titleEl = $('#traffic-title');
         if($titleEl.length){
@@ -3209,7 +3163,7 @@
             $downRate.text(formatRate(downBytes));
         }
     }
-    var x = [], up = [], down = [], curUp = 2e7, curDown = 5e7; // bytes/s
+    var x = [], up = [], down = []; // bytes/s
     for (var i=0;i<TRAFFIC_SAMPLE_POINTS;i++){ x.push(i - (TRAFFIC_SAMPLE_POINTS - 1)); }
     lineWan.setOption({
         backgroundColor: 'transparent',
@@ -3962,9 +3916,9 @@
     }
     
     function updateInterfaceTraffic(trafficData){
-        if(!trafficData || !trafficData.interface || !trafficData.traffic) return;
+        if(!trafficData || !Array.isArray(trafficData.traffic)) return;
         
-        var newInterface = trafficData.interface || '';
+        var newInterface = trafficData.interface ? trafficData.interface + (trafficData.fallback ? ' · 临时出口' : '') : '等待默认路由';
         if(newInterface !== currentInterface){
             currentInterface = newInterface;
             updateTrafficTitle(currentInterface);

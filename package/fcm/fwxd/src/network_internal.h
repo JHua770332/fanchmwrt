@@ -125,6 +125,13 @@ static inline bool visible(section *s)
     return eq(s->type, "interface") && !eq(s->e.name, "loopback");
 }
 
+static inline bool cellular_interface(section *s)
+{
+    const char *proto = opt(s, "proto");
+    return *opt(s, "modem_config") || eq(proto, "qmi") || eq(proto, "mbim") ||
+           eq(proto, "ncm") || eq(proto, "3g");
+}
+
 static inline bool empty_table(json *v)
 {
     return json_object_is_type(v, json_type_object) && json_object_object_length(v) == 0;

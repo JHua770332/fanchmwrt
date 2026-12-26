@@ -1,0 +1,370 @@
+    const cells = new Map();
+    let snapshots = new Map(), activePoll = null, ready = false, pollError = '';
+    let detailFields;
+
+    function show_state(node, state) {
+        node.className = 'fwx-list-status';
+        node.classList.toggle('is-enabled', state === 'up');
+        node.classList.toggle('is-pending', state === 'pending');
+        node.textContent = statuses[state] || statuses.unknown;
+    }
+
+    const ip_popup = by_id('ip-popup');
+    let ip_anchor = null, ip_hide_timer;
+
+    function hide_ips() {
+        clearTimeout(ip_hide_timer);
+        if (ip_anchor) ip_anchor.removeAttribute('aria-describedby');
+        ip_anchor = null;
+        ip_popup.hidden = true;
+    }
+
+    function delay_hide_ips() {
+        clearTimeout(ip_hide_timer);
+        ip_hide_timer = setTimeout(hide_ips, 180);
+    }
+
+    function show_ips(anchor, addresses) {
+        hide_ips();
+        ip_anchor = anchor;
+        ip_popup.textContent = addresses;
+        ip_popup.hidden = false;
+        anchor.setAttribute('aria-describedby', ip_popup.id);
+        const rect = anchor.getBoundingClientRect();
+        const left = Math.min(rect.left, window.innerWidth - ip_popup.offsetWidth - 10);
+        const below = rect.bottom + 6;
+        const top = below + ip_popup.offsetHeight <= window.innerHeight - 10 ?
+            below : rect.top - ip_popup.offsetHeight - 6;
+        ip_popup.style.left = Math.max(10, left) + 'px';
+        ip_popup.style.top = Math.max(10, top) + 'px';
+    }
+
+    ip_popup.onmouseenter = () => clearTimeout(ip_hide_timer);
+    ip_popup.onmouseleave = delay_hide_ips;
+    document.addEventListener('pointerdown', event => {
+        if (ip_anchor && !ip_anchor.contains(event.target) && !ip_popup.contains(event.target)) hide_ips();
+    }, true);
+    document.addEventListener('keydown', event => {
+        if (ip_anchor && event.key === 'Escape') hide_ips();
+    });
+    window.addEventListener('resize', hide_ips);
+    window.addEventListener('scroll', event => {
+        if (ip_anchor && event.target !== ip_popup) hide_ips();
+    }, true);
+
+    function address_line(parent, family) {
+        const line = el('span', 'ni-ip-line');
+        line.setAttribute('role', 'group');
+        line.setAttribute('aria-label', family);
+        const value = el('span', 'ni-ip-value');
+        const more = button('...', 'ni-ip-more fwx-list-more', reveal);
+        more.setAttribute('aria-label', '<%:View%> ' + family);
+        more.onmouseenter = more.onfocus = reveal;
+        more.onmouseleave = more.onblur = () => {
+            if (ip_anchor === more && !ip_popup.matches(':hover')) delay_hide_ips();
+        };
+        line.append(value, more);
+        parent.append(line);
+        let addresses;
+
+        function reveal() {
+            if (!more.hidden) show_ips(more, addresses);
+        }
+
+        return values => {
+            const current = values.join('\n');
+            if (current === addresses) return;
+            addresses = current;
+            const first = values[0] || '';
+            value.textContent = family === 'IPv6' && first.length > 24
+                ? first.slice(0, 11) + '***' + first.slice(-10) : first || '--';
+            value.title = first;
+            more.hidden = values.length < 2;
+            if (ip_anchor === more) {
+                if (more.hidden) hide_ips();
+                else reveal();
+            }
+        };
+    }
+
+    function update_addresses(target, row, live) {
+        if (live) {
+            target.ipv4(list(live.ipv4));
+            target.ipv6(list(live.ipv6));
+            return;
+        }
+        const v4 = [], v6 = [];
+        for (const ip of list(row.live_addresses)) {
+            if (typeof ip !== 'string' || !ip || ip.startsWith('/')) continue;
+            (ip.includes(':') ? v6 : v4).push(ip);
+        }
+        target.ipv4(v4);
+        target.ipv6(v6);
+    }
+
+    function interface_rank(row, states) {
+        const live = states.get(row.name);
+        if (live && live.out4) return -2;
+        if (live && live.out6) return -1;
+        if ((live || row).cellular) return 0;
+        if ((live && live.proto || row.proto) === 'dhcpv6') return 3;
+        if (row.name === 'lan') return 0;
+        if (row.name === 'wan') return 1;
+        return 2;
+    }
+
+    function update_rates(target, live) {
+        const stats = (live && !live.alias_of && !live.dynamic && live.traffic) || {};
+        target.tx.textContent = bytes(stats.tx_speed, true);
+        target.rx.textContent = bytes(stats.rx_speed, true);
+    }
+
+    function update_row(row, live) {
+        const target = cells.get(row.name);
+        if (!target) return;
+        const state = live ? live.state : row.status;
+        show_state(target.state, state);
+        const proto = live && live.proto || row.proto;
+        target.proto.textContent = protocols[proto] || proto || '—';
+        update_addresses(target, row, live);
+        update_rates(target, live);
+        const data = live || row;
+        const actual = data.l3_device || data.device;
+        target.device.textContent = actual || '—';
+        target.device.title = data.device && data.device !== actual ? '配置设备 · ' + data.device : '';
+        target.role.textContent = [data.managed ? '蜂窝 · QModem' : data.cellular ? '蜂窝' : '',
+            data.out4 ? 'IPv4 出口' : '', data.out6 ? 'IPv6 出口' : ''].filter(Boolean).join(' / ');
+        if (data.alias_of) {
+            target.rx.textContent = '共用';
+            target.tx.textContent = '@' + data.alias_of;
+            target.rx.title = target.tx.title = '流量计入 ' + data.alias_of;
+        } else {
+            target.rx.title = 'RX';
+            target.tx.title = 'TX';
+        }
+    }
+
+    function bytes(value, speed) {
+        if (!Number.isFinite(value)) return '—';
+        const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+        let i = 0;
+        while (value >= 1024 && i < units.length - 1) {
+            value /= 1024;
+            i++;
+        }
+        if (speed) {
+            const scale = i < 2 ? 1 : 10;
+            return Math.ceil(value * scale) / scale + ' ' + units[i] + '/s';
+        }
+        return value.toFixed(i ? 2 : 0) + ' ' + units[i];
+    }
+
+    function uptime(value) {
+        if (!Number.isFinite(value)) return '—';
+        const days = Math.floor(value / 86400);
+        const time = [Math.floor(value / 3600) % 24, Math.floor(value / 60) % 60, value % 60];
+        return (days ? days + 'd ' : '') + time.map(n => String(n).padStart(2, '0')).join(':');
+    }
+
+    // The list keeps only the latest snapshot. Only the open status dialog needs a trend.
+    const trendSamples = [];
+    const trendWindow = 60000, statusTimeout = 6000;
+
+    function record_rate(live) {
+        const stats = live.traffic;
+        if (live.alias_of || live.dynamic || !stats ||
+            !Number.isFinite(stats.rx_speed) || !Number.isFinite(stats.tx_speed)) {
+            trendSamples.length = 0;
+            return;
+        }
+
+        const now = performance.now();
+        const last = trendSamples[trendSamples.length - 1];
+        if (last && (now - last.time > statusTimeout || last.device !== live.l3_device ||
+            live.uptime < last.uptime)) trendSamples.length = 0;
+
+        // Retain the point crossing the left edge of the visible window.
+        while (trendSamples.length > 1 && trendSamples[1].time <= now - trendWindow)
+            trendSamples.shift();
+        trendSamples.push({time:now, device:live.l3_device, uptime:live.uptime,
+            rx:stats.rx_speed, tx:stats.tx_speed});
+    }
+
+    // Match the dashboard's six divisions and preset rate intervals (bytes/s).
+    const divisions = 6, KB = 1024, MB = KB * 1024;
+    const rateIntervals = [
+        ...[10,20,30,40,50,60,80,100,150,200,250,300,400,500,600,800].map(n => n * KB),
+        ...[1,1.5,2,2.5,3,4,5,6,8,10,15,20,25,30,40,50,60,80,100,150,200,250,300,400,500,1000].map(n => n * MB)
+    ];
+
+    function draw_scale(plot, peak) {
+        const step = rateIntervals.find(n => n * divisions >= peak) ||
+            Math.ceil(peak / (divisions * 1000 * MB)) * 1000 * MB;
+        const scale = plot.querySelector('.ni-scale');
+        if (Number(scale.dataset.step) !== step) {
+            const box = plot.querySelector('.ni-chart').viewBox.baseVal;
+            const grid = [], labels = [];
+            for (let i = 0; i <= divisions; i++) {
+                const y = 100 * (1 - i / divisions);
+                grid.push('M0 ' + y + 'H600');
+                const label = el('span', '', bytes(i * step, true));
+                label.style.top = (y - box.y) / box.height * 100 + '%';
+                labels.push(label);
+            }
+            plot.querySelector('.ni-grid').setAttribute('d', grid.join(' '));
+            scale.replaceChildren(...labels);
+            scale.dataset.step = step;
+        }
+        return step * divisions;
+    }
+
+    function draw_trend(samples) {
+        const plot = detailFields.get('trend');
+        const curves = plot.querySelector('.ni-curves');
+        if (!samples.length) {
+            draw_scale(plot, 0);
+            curves.querySelectorAll('path').forEach(path => path.removeAttribute('d'));
+            return;
+        }
+        const last = samples[samples.length - 1];
+        const peak = samples.reduce((max, point) => Math.max(max, point.rx, point.tx), 0);
+        const ceiling = draw_scale(plot, peak);
+        const x = point => 600 * (1 - (last.time - point.time) / trendWindow);
+        for (const [key, selector] of [['rx','.ni-receive'], ['tx','.ni-transmit']]) {
+            const series = curves.querySelector(selector);
+            const y = point => 100 * (1 - point[key] / ceiling);
+            const startX = x(samples[0]);
+            let line = 'M' + startX + ' ' + y(samples[0]);
+            for (let i = 1; i < samples.length; i++) {
+                const prev = samples[i - 1], point = samples[i];
+                const mid = (x(prev) + x(point)) / 2;
+                line += 'C' + [mid, y(prev), mid, y(point), x(point), y(point)].join(' ');
+            }
+            series.querySelector('.ni-area').setAttribute('d', line + 'V100H' + startX + 'Z');
+            series.querySelector('.ni-line').setAttribute('d', line);
+            series.querySelector('.ni-point').setAttribute('d', 'M600 ' + y(last) + 'h0.01');
+        }
+        const previous = samples[samples.length - 2];
+        if (!dialog.open || pollError || !previous || !curves.animate ||
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const shift = 600 - x(previous);
+        curves.animate([
+            {transform:'translateX(' + shift + 'px)'}, {transform:'translateX(0)'}
+        ], {duration:900, easing:'ease-out'});
+    }
+
+    function build_details() {
+        trendSamples.length = 0;
+        const traffic = by_id('traffic-template').content.firstElementChild.cloneNode(true);
+        detailFields = new Map([['traffic', traffic], ['trend', traffic.querySelector('.ni-trend')]]);
+        for (const node of traffic.querySelectorAll('[data-stat]')) detailFields.set(node.dataset.stat, node);
+        content.append(traffic);
+        for (const [key, label] of [
+            ['proto','<%:Protocol%>'], ['uptime','<%:Uptime%>'], ['alias','<%:Alias of%>'],
+            ['device','实际网卡'], ['metric','路由跃点数'], ['ipv4','IPv4'], ['ipv6','IPv6'], ['ipv6_pd','IPv6-PD'],
+            ['gateways','<%:Default gateway%>'], ['dns','DNS'], ['errors','<%:Interface errors%>']
+        ]) {
+            const field = summary(label, '');
+            if (key === 'proto' || key === 'uptime') field.parentNode.classList.add('ni-brief');
+            detailFields.set(key, field);
+        }
+        update_details();
+    }
+
+    function update_details() {
+        const live = snapshots.get(original.name);
+        const state = live ? live.state : original.status;
+        show_state(by_id('step'), state);
+        const show = (key, value, optional) => {
+            const node = detailFields.get(key);
+            if (optional) node.parentNode.hidden = !value;
+            const text = value || '—';
+            if (node.textContent !== text) node.textContent = text;
+        };
+        const proto = live ? live.proto : original.proto;
+        show('proto', protocols[proto] || proto);
+        show('uptime', uptime(live && live.uptime));
+        show('alias', live && live.alias_of, true);
+        show('device', live && (live.l3_device || live.device));
+        show('metric', live && live.metric, true);
+        const ipv6 = list(live && live.ipv6).map(ip =>
+            /^fe[89ab][0-9a-f]:/i.test(ip) ? ip + ' (<%:Link-local%>)' : ip);
+        show('ipv6', ipv6.join('\n'));
+        for (const key of ['ipv4','ipv6_pd','gateways','dns','errors'])
+            show(key, list(live && live[key]).join('\n'), key === 'ipv6_pd' || key === 'errors');
+        const traffic = detailFields.get('traffic');
+        traffic.hidden = !live || !!live.alias_of || !!live.dynamic;
+        const stats = (live && live.traffic) || {};
+        if (!traffic.hidden) draw_trend(trendSamples);
+        for (const dir of ['rx_', 'tx_']) {
+            show(dir + 'speed', pollError || !trendSamples.length ? null : bytes(stats[dir + 'speed'], true));
+            show(dir + 'bytes', bytes(stats[dir + 'bytes'], false));
+            const packets = stats[dir + 'packets'];
+            show(dir + 'packets', Number.isFinite(packets) ? packets.toLocaleString() : '—');
+        }
+        by_id('error').classList.toggle('ni-loading', !live && !pollError);
+        by_id('error').textContent = pollError || (!live ? '<%:Loading...%>' : '');
+    }
+
+    function stop_poll() {
+        if (activePoll) activePoll.abort();
+        activePoll = null;
+        if (dialog.open && mode === 'view') {
+            trendSamples.length = 0;
+            update_details();
+        }
+    }
+
+    async function poll_status() {
+        if (!ready || activePoll || document.hidden || busy) return;
+        const request = new AbortController();
+        activePoll = request;
+        const timeout = setTimeout(() => request.abort(), statusTimeout);
+        try {
+            const data = await rpc('get_interface_status', {}, false, request.signal);
+            if (activePoll !== request) return;
+            if (!data || data.list == null) throw Error(errors.load_failed);
+            render_uplinks(data);
+            for (const item of list(data.list)) {
+                const active = item.state === 'up' && !!item.l3_device;
+                item.out4 = active && item.l3_device === data.default4 && list(item.ipv4).length > 0;
+                item.out6 = active && item.l3_device === data.default6 &&
+                    (item.proto === 'dhcpv6' || list(item.ipv6_pd).length > 0 || list(item.ipv6).some(ip => !/^fe[89ab]/i.test(ip)));
+            }
+            const current = new Map(list(data.list).map(item => [item.name, item]));
+            const changed = current.size !== rows.length || rows.some(row => !current.has(row.name) || !!row.managed !== !!current.get(row.name).managed);
+            if (changed && !busy && !dialog.open) {
+                refresh(true);
+                return;
+            }
+            const reorder = rows.some(row => interface_rank(row, current) !== interface_rank(row, snapshots));
+            snapshots = current;
+            pollError = '';
+            if (reorder) {
+                render_list();
+            } else {
+                for (const row of rows) update_row(row, current.get(row.name));
+                filter_rows();
+            }
+            if (dialog.open && mode === 'view') {
+                const live = current.get(original.name);
+                if (!live) {
+                    dialog.close();
+                    show_error(errors.not_found);
+                } else {
+                    record_rate(live);
+                    update_details();
+                }
+            }
+        } catch (e) {
+            if (activePoll !== request) return;
+            const message = '<%:Status update failed. Retrying...%>';
+            if (!pollError && !dialog.open) show_error(message);
+            pollError = message;
+            for (const target of cells.values()) update_rates(target, null);
+            if (dialog.open && mode === 'view') update_details();
+        } finally {
+            clearTimeout(timeout);
+            if (activePoll === request) activePoll = null;
+        }
+    }

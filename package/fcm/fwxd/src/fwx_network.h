@@ -31,6 +31,8 @@ struct json_object *fwx_api_del_network_device(struct json_object *req_obj);
 
 struct json_object *fwx_api_get_interface_list(struct json_object *req_obj);
 void interface_status_init(void);
+void collect_interface_traffic_rate(struct json_object *samples);
+void append_default_devices(struct json_object *data);
 void interface_status_cleanup(void);
 struct json_object *fwx_api_get_interface_status(struct json_object *req_obj);
 struct json_object *fwx_api_get_interface_info(struct json_object *req_obj);

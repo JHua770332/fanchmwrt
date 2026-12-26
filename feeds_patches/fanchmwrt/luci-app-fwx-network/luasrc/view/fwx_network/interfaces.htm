@@ -1,0 +1,907 @@
+<%+header%>
+<%+fwx_network/network_feedback%>
+<link rel="stylesheet" href="<%=resource%>/css/list_page.css?v=3">
+<style>
+#ni-page {
+    --ni-link:var(--primary-color-high,#287be0);
+    --ni-muted:var(--fwx-list-text-secondary);
+    --ni-line:var(--fwx-list-border);
+    --ni-soft:var(--fwx-list-surface-soft);
+    font-size:14px; line-height:1.5;
+}
+#ni-page *, #ni-dialog { box-sizing:border-box }
+#ni-page [hidden] { display:none !important }
+#ni-page :focus-visible { outline:2px solid var(--ni-link); outline-offset:2px }
+#ni-page button:disabled { opacity:.55; cursor:default }
+#ni-page .fwx-list-row-actions .cbi-button:disabled {
+    color:var(--ni-muted); background:var(--ni-soft); border-color:var(--ni-line);
+    box-shadow:none; filter:grayscale(1); opacity:.72; pointer-events:auto; cursor:not-allowed;
+}
+#ni-page .fwx-list-heading, #ni-page .fwx-list-modal-title { min-width:0; overflow-wrap:anywhere }
+#ni-page .fwx-list-status {
+    display:inline-flex; align-items:center; gap:6px; white-space:nowrap; color:var(--ni-muted);
+}
+#ni-page .fwx-list-status::before {
+    content:""; flex:none; width:7px; height:7px; border-radius:50%; background:currentColor;
+}
+#ni-page .fwx-list-status.is-enabled { color:var(--success-color-high,#169361) }
+#ni-page .fwx-list-status.is-pending { color:var(--warning-color-high,#b87a21) }
+#ni-page .ni-ip {
+    display:grid; grid-template-columns:minmax(0,1fr); gap:2px; min-width:0;
+    line-height:1.5; font-variant-numeric:tabular-nums;
+}
+#ni-page .ni-ip-line { display:flex; align-items:center; gap:6px; min-width:0 }
+#ni-page .ni-ip-value { min-width:0; overflow-wrap:anywhere }
+#ni-page .ni-speed { white-space:nowrap; font-variant-numeric:tabular-nums }
+#ni-ip-popup {
+    position:fixed; z-index:10002; width:max-content; max-width:calc(100vw - 20px);
+    max-height:min(280px,calc(50vh - 32px)); overflow:auto; overscroll-behavior:contain;
+    padding:8px 12px;
+    white-space:pre-line; overflow-wrap:anywhere; font-size:13px; line-height:1.9; font-variant-numeric:tabular-nums;
+}
+@media(min-width:768px) {
+    #ni-page .fwx-list-table { min-width:780px }
+    #ni-page .ni-ip { width:max-content; min-width:162px }
+    #ni-page .ni-speed { display:inline-block; min-width:12ch }
+    #ni-page .ni-proto { white-space:nowrap }
+}
+#ni-dialog #ni-error.ni-loading { color:var(--ni-muted) }
+#ni-restart {
+    position:fixed; inset:0; margin:auto; width:min(340px,calc(100vw - 32px));
+    height:fit-content; padding:28px 20px 24px; border-radius:12px; text-align:center;
+}
+#ni-restart .ni-spinner {
+    width:60px; height:60px; margin:0 auto 18px; border:4px solid var(--ni-line);
+    border-top-color:var(--page-blue,#3478ef); border-radius:50%; animation:ni-network-spin 1s linear infinite;
+}
+@keyframes ni-network-spin { to { transform:rotate(360deg) } }
+#ni-restart-title { font-size:17px; line-height:1.5 }
+#ni-remaining { margin-top:6px; font-size:13px; font-variant-numeric:tabular-nums; color:var(--ni-muted) }
+#ni-page .ni-login { margin-top:12px; text-align:center; color:var(--fwx-list-text); overflow-wrap:anywhere }
+#ni-page .ni-login a { display:block; margin-top:4px; font-size:16px; font-weight:600; color:var(--ni-link) }
+#ni-reconnect .ni-login { padding:16px; background:var(--ni-soft); border-radius:10px }
+#ni-dialog {
+    position:fixed; inset:0; margin:auto; width:min(540px,calc(100% - 24px));
+    height:fit-content; overflow:hidden;
+}
+#ni-dialog[open] { display:flex; flex-direction:column }
+#ni-dialog .fwx-list-modal-head { margin-bottom:14px; gap:10px }
+#ni-title { flex:1; line-height:1.4 }
+#ni-step { flex:none; font-size:13px; font-variant-numeric:tabular-nums }
+#ni-step:empty { display:none }
+#ni-close {
+    flex:none; width:30px; height:30px; box-shadow:none; margin:0 -5px 0 0;
+    color:var(--ni-muted); background:transparent; border:0; border-radius:4px;
+}
+#ni-close:hover { color:var(--fwx-list-text); background:var(--ni-soft) }
+#ni-progress { display:flex; gap:5px; margin-bottom:16px }
+#ni-progress i { height:3px; background:var(--ni-line); flex:1; border-radius:2px }
+#ni-progress .ni-filled { background:var(--ni-link) }
+#ni-content { min-height:0; overflow:auto; overscroll-behavior:contain; padding:2px; margin:-2px }
+#ni-error { font-size:13px }
+#ni-error:not(:empty) { margin:12px 0 0 }
+#ni-dialog .ni-note { color:var(--ni-muted); font-size:12px; overflow-wrap:anywhere }
+#ni-dialog .fwx-list-form-grid > .ni-note { grid-column:1/-1; margin-top:-6px }
+#ni-dialog label.fwx-list-field { display:block; margin:0; color:inherit; font-size:13px }
+#ni-dialog .fwx-list-field > span { display:block; margin-bottom:5px }
+#ni-dialog .fwx-list-input { min-width:0; line-height:1.5; font-weight:400 }
+#ni-dialog select.fwx-list-input { padding-right:28px; text-overflow:ellipsis }
+#ni-dialog .fwx-list-input:focus { outline:none; border-color:var(--ni-link) }
+#ni-dialog .fwx-list-input:disabled { opacity:.7 }
+#ni-dialog .ni-choice {
+    display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:2px 10px;
+    min-height:44px; margin:0; padding:10px 12px; border:1px solid var(--ni-line); border-radius:5px;
+    color:inherit; font-size:13px; font-weight:400; cursor:pointer; overflow-wrap:anywhere;
+}
+#ni-dialog .ni-choice + .ni-choice, #ni-dialog .ni-field + * { margin-top:8px }
+#ni-dialog .ni-choice:hover { background:var(--ni-soft) }
+#ni-dialog .ni-choice:has(input:checked) {
+    border-color:var(--ni-link); background:var(--ni-soft);
+    background:color-mix(in srgb,var(--ni-link) 6%,var(--fwx-list-dialog));
+}
+#ni-dialog .ni-choice input { grid-row:1/3; margin:0; width:16px; height:16px; accent-color:var(--ni-link) }
+#ni-dialog .ni-choice .ni-note { grid-column:2 }
+#ni-dialog .ni-template strong { font-size:15px }
+#ni-dialog .ni-summary {
+    display:grid; grid-template-columns:minmax(0,32%) minmax(0,1fr); gap:12px;
+    padding:9px 0; border-bottom:1px solid var(--ni-line); font-size:13px; overflow-wrap:anywhere;
+}
+#ni-dialog .ni-summary > :first-child { color:var(--ni-muted) }
+#ni-dialog .ni-summary > :last-child { text-align:right; white-space:pre-line; font-variant-numeric:tabular-nums }
+#ni-dialog .ni-summary + .ni-note { margin-top:12px }
+#ni-dialog .ni-warning {
+    margin-top:12px; padding:10px 12px; border-left:3px solid var(--warning-color-high,#df9b2d);
+    background:var(--ni-soft); font-size:13px; overflow-wrap:anywhere;
+}
+#ni-dialog.ni-view {
+    width:min(640px,calc(100% - 24px)); max-height:86vh; max-height:86dvh;
+}
+#ni-dialog.ni-view .fwx-list-modal-head { margin-bottom:10px }
+#ni-dialog.ni-view .fwx-list-modal-actions { display:none }
+#ni-dialog.ni-view #ni-content {
+    display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:20px;
+    grid-auto-rows:max-content; font-variant-numeric:tabular-nums;
+}
+#ni-dialog.ni-view .ni-summary {
+    grid-column:1/-1; grid-template-columns:minmax(0,24%) minmax(0,1fr); padding:6px 0;
+}
+#ni-dialog.ni-view .ni-summary:last-child { border:0 }
+#ni-dialog .ni-traffic {
+    --ni-rx:var(--fwx-traffic-down,#8b7bff); --ni-tx:var(--fwx-traffic-up,#58a6ff);
+    grid-column:1/-1; min-width:0; padding:10px 12px; margin-bottom:6px;
+    background:var(--ni-soft); border-radius:8px; font-size:12px;
+}
+#ni-dialog .ni-metrics {
+    display:grid; grid-template-columns:minmax(0,1fr) repeat(2,minmax(0,1.55fr));
+    align-items:center; gap:4px 10px; overflow-wrap:anywhere;
+}
+#ni-dialog .ni-metrics > :nth-child(3n+1) { color:var(--ni-muted) }
+#ni-dialog .ni-metrics > [data-stat] {
+    display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; text-align:left;
+}
+#ni-dialog .ni-legend {
+    display:flex; align-items:baseline; justify-content:space-around; gap:8px; margin-bottom:6px;
+}
+#ni-dialog .ni-legend > span {
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:1px 8px;
+    color:var(--ni-muted); white-space:nowrap;
+}
+#ni-dialog .ni-legend strong { color:var(--fwx-list-text); font-size:16px; font-weight:600 }
+#ni-dialog .ni-receive { --ni-color:var(--ni-rx) }
+#ni-dialog .ni-transmit { --ni-color:var(--ni-tx) }
+#ni-dialog span:is(.ni-receive,.ni-transmit)::before {
+    content:""; display:inline-block; width:7px; height:7px; border-radius:50%;
+    background:var(--ni-color); margin-right:5px; vertical-align:1px;
+}
+#ni-dialog .ni-trend {
+    display:grid; grid-template-columns:max-content minmax(0,1fr); column-gap:4px;
+    margin:0 0 6px -8px; color:var(--chart-axis-label-color,var(--ni-muted)); font-size:11px; line-height:1.2;
+}
+#ni-dialog .ni-scale {
+    position:relative; white-space:nowrap; text-align:left; font-variant-numeric:tabular-nums;
+}
+#ni-dialog .ni-scale::before { content:"0000 MB/s"; visibility:hidden }
+#ni-dialog .ni-scale span { position:absolute; left:0; transform:translateY(-50%) }
+#ni-dialog .ni-chart {
+    display:block; width:100%; height:clamp(68px,14vh,110px); overflow:hidden;
+}
+#ni-dialog .ni-chart path { vector-effect:non-scaling-stroke; fill:none; stroke:var(--ni-color) }
+#ni-dialog .ni-chart .ni-grid {
+    stroke:var(--chart-split-line-dashed-color,var(--ni-line)); stroke-width:1; stroke-dasharray:3 4;
+}
+#ni-dialog .ni-chart .ni-area { stroke:none; fill:var(--ni-color); fill-opacity:.18 }
+#ni-dialog .ni-chart .ni-line { stroke-width:1.5; stroke-linejoin:round; stroke-linecap:round }
+#ni-dialog .ni-chart .ni-point { stroke-width:6; stroke-linecap:round }
+#ni-dialog .ni-timeline { grid-column:2; display:flex; justify-content:space-between }
+@media(max-width:560px), (max-height:660px) {
+    #ni-dialog .ni-scale span:nth-child(even) { display:none }
+}
+@media(min-width:561px) {
+    #ni-dialog.ni-view .ni-summary.ni-brief { grid-column:auto; grid-template-columns:auto minmax(0,1fr) }
+}
+@media(max-width:767.98px) {
+    #ni-page .ni-ip-line { justify-content:flex-end }
+    #ni-page .ni-ip-line:has(.ni-ip-more:not([hidden])) { min-height:40px }
+    #ni-page .ni-ip-more { width:38px; height:32px }
+    #ni-page .ni-ip-more::before { bottom:calc(50% - 1px) }
+    #ni-close { width:40px; height:40px; margin:-5px -8px -5px 0 }
+    #ni-dialog .fwx-list-modal-actions { gap:8px }
+}
+@media(max-width:560px) {
+    #ni-dialog { width:100%; max-width:none; margin:auto 0 0 }
+    #ni-dialog.ni-view { width:100%; max-height:90vh; max-height:90dvh }
+    #ni-dialog.ni-view .ni-summary { padding:5px 0 }
+    #ni-dialog .ni-traffic { padding:8px }
+    #ni-dialog .ni-legend > span { flex:1; flex-direction:column }
+    #ni-dialog .ni-legend strong { font-size:14px }
+    #ni-dialog .ni-chart { height:clamp(60px,11vh,88px) }
+    #ni-dialog .ni-trend { font-size:10px; margin-left:-4px }
+    #ni-dialog .ni-metrics { gap:3px 5px; font-size:11px }
+}
+#ni-page .ni-controls { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:0 0 12px }
+#ni-page .ni-controls .fwx-list-input { margin:0; width:auto; max-width:100%; min-width:0; height:36px }
+#ni-page #ni-search { flex:1 1 190px }
+#ni-page #ni-filter { flex:0 1 138px }
+#ni-page #ni-count { color:var(--ni-muted); font-size:13px; margin-left:auto }
+#ni-page .fwx-list-name, #ni-page .ni-device { overflow-wrap:anywhere; white-space:normal; line-height:1.55 }
+#ni-page .ni-role { display:block; font-size:12px; font-weight:500; color:var(--fwx-tint-text,var(--ni-link)) }
+#ni-page .ni-role:empty { display:none }
+#ni-page .fwx-list-card, #ni-page .fwx-list-toolbar { border-radius:12px }
+#ni-page .ni-controls a, #ni-page .ni-dial { font-size:13px; color:var(--fwx-tint-text,var(--ni-link)) }
+#ni-page .ni-dial { white-space:nowrap; text-decoration:none; padding:6px }
+#ni-page .ni-dial:hover { text-decoration:underline }
+#ni-page .fwx-list-toolbar { flex-wrap:wrap }
+#ni-page .ni-filter-empty { padding:22px; color:var(--ni-muted); text-align:center }
+@media(min-width:768px) {
+    #ni-page .fwx-list-table :is(td,th) { padding:12px 8px }
+    #ni-page .ni-ip { min-width:120px; max-width:190px; width:auto }
+    #ni-page .ni-speed { min-width:8ch }
+    #ni-page .fwx-list-row-actions .fwx-list-actions { gap:5px }
+    #ni-page .fwx-list-row-actions .cbi-button { padding:4px 8px; min-width:0 }
+}
+/* A desktop sidebar can leave less room than the mobile breakpoint suggests. */
+#ni-page { container-type:inline-size }
+@container (max-width:875px) {
+    #ni-page #ni-card { background:none; border:0 }
+    #ni-page .fwx-list-table { display:block; min-width:0 }
+    #ni-page .fwx-list-table thead { display:none }
+    #ni-page #ni-list { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,315px),1fr)) }
+    #ni-page #ni-list tr { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+        gap:8px; padding:14px; background:var(--fwx-list-surface); border:1px solid var(--ni-line); border-radius:14px }
+    #ni-page #ni-list td { min-width:0; padding:0; border:0; text-align:right; line-height:1.55 }
+    #ni-page #ni-list .fwx-list-name { grid-area:1/1; font-size:15px; text-align:left }
+    #ni-page #ni-list .fwx-list-state { grid-area:1/2 }
+    #ni-page #ni-list td[data-label] { grid-column:1/-1; display:grid; grid-template-columns:fit-content(34%) minmax(0,1fr); gap:10px }
+    #ni-page #ni-list td[data-label]::before { content:attr(data-label); text-align:left; color:var(--ni-muted) }
+    #ni-page #ni-list .fwx-list-row-actions { grid-column:1/-1; width:auto }
+    #ni-page #ni-list .fwx-list-actions { justify-content:flex-end; gap:8px; flex-wrap:wrap }
+    #ni-page #ni-list .ni-ip { width:auto; max-width:none; min-width:0 }
+    #ni-page #ni-list .ni-ip-line { justify-content:flex-end }
+}
+[data-fwx-style] #ni-page {
+    --fwx-list-surface:var(--fwx-glass-card);
+    --fwx-list-border:var(--fwx-glass-edge);
+    --fwx-list-dialog:var(--fwx-glass-menu);
+}
+</style>
+<section id="ni-page" class="fwx-list-page fwx-list-responsive">
+    <div class="fwx-list-toolbar">
+        <div class="fwx-list-heading">
+            <h2 class="fwx-list-title"><%:Interface Management%></h2>
+            <div class="fwx-list-description"><%:Manage network interfaces and view their connection status.%></div>
+        </div>
+        <div class="fwx-list-actions">
+            <button type="button" id="ni-refresh" class="cbi-button" data-action="refresh"><%:Refresh%></button>
+            <button type="button" id="ni-add" class="cbi-button cbi-button-add" data-action="add" disabled><%:Add interface%></button>
+        </div>
+    </div>
+    <%+fwx_network/uplinks%>
+    <div class="ni-controls">
+        <input class="fwx-list-input" id="ni-search" type="search" placeholder="搜索接口、网卡、协议或 IP" aria-label="搜索接口">
+        <select class="fwx-list-input" id="ni-filter" aria-label="筛选接口">
+            <option value="all">全部接口</option>
+            <option value="mobile">蜂窝接口</option>
+            <option value="route">默认出口</option>
+            <option value="v6">IPv6 接口</option>
+            <option value="up">已连接</option>
+            <option value="down">未连接</option>
+        </select>
+        <a href="<%=url("admin/fwx_network/ipv6")%>">IPv6 设置 ↗</a>
+        <span id="ni-count"></span>
+    </div>
+    <div id="ni-reconnect" role="status"></div>
+    <div class="fwx-list-card" id="ni-card">
+        <div class="fwx-list-empty" id="ni-empty" role="status"><%:Loading...%></div>
+        <div class="ni-filter-empty" id="ni-filter-empty" hidden>没有匹配的接口，试试其他筛选条件。</div>
+        <div class="fwx-list-table-wrap" id="ni-table" hidden>
+            <table class="fwx-list-table" aria-label="<%:Interface Management%>">
+                <thead><tr>
+                    <th scope="col"><%:Interface%></th>
+                    <th scope="col"><%:Protocol%></th>
+                    <th scope="col"><%:Device%></th>
+                    <th scope="col"><%:Status%></th>
+                    <th scope="col"><%:IP Address%></th>
+                    <th scope="col"><%:Receive rate%></th>
+                    <th scope="col"><%:Transmit rate%></th>
+                    <th scope="col"><%:Actions%></th>
+                </tr></thead>
+                <tbody id="ni-list"></tbody>
+            </table>
+        </div>
+    </div>
+    <div id="ni-ip-popup" class="fwx-list-preview" role="tooltip" hidden></div>
+    <template class="fwx-list-row" id="ni-row">
+        <tr>
+            <td class="fwx-list-name"></td>
+            <td data-label="<%:Protocol%>"><span class="ni-proto"></span></td>
+            <td data-label="<%:Device%>"><span class="ni-device"></span></td>
+            <td class="fwx-list-state"><span class="fwx-list-status"></span></td>
+            <td data-label="<%:IP Address%>"><span class="ni-ip"></span></td>
+            <td data-label="<%:Receive rate%>">
+                <span class="ni-speed ni-rx" title="<%:Receive%> (RX)"></span>
+            </td>
+            <td data-label="<%:Transmit rate%>">
+                <span class="ni-speed ni-tx" title="<%:Transmit%> (TX)"></span>
+            </td>
+            <td class="fwx-list-row-actions">
+                <div class="fwx-list-actions">
+                    <button type="button" class="cbi-button" data-action="view"><%:Status%></button>
+                    <button type="button" class="cbi-button cbi-button-add" data-action="edit"><%:Edit%></button>
+                    <button type="button" class="cbi-button cbi-button-remove" data-action="delete"><%:Delete%></button>
+                </div>
+            </td>
+        </tr>
+    </template>
+    <template id="ni-traffic-template">
+        <section class="ni-traffic" aria-label="<%:Traffic%>">
+            <div class="ni-legend">
+                <span><span class="ni-receive"><%:Receive rate%></span><strong data-stat="rx_speed"></strong></span>
+                <span><span class="ni-transmit"><%:Transmit rate%></span><strong data-stat="tx_speed"></strong></span>
+            </div>
+            <div class="ni-trend" role="img" aria-label="<%:Receive and transmit rates over the last 60 seconds%>">
+                <div class="ni-scale"></div>
+                <svg class="ni-chart" viewBox="0 -6 606 112" preserveAspectRatio="none" aria-hidden="true">
+                    <path class="ni-grid"/>
+                    <g class="ni-curves">
+                        <g class="ni-receive"><path class="ni-area"/><path class="ni-line"/><path class="ni-point"/></g>
+                        <g class="ni-transmit"><path class="ni-area"/><path class="ni-line"/><path class="ni-point"/></g>
+                    </g>
+                </svg>
+                <div class="ni-timeline"><span>−60 s</span><span>−30 s</span><span><%:Now%></span></div>
+            </div>
+            <div class="ni-metrics">
+                <span><%:Total traffic%></span>
+                <span class="ni-receive" data-stat="rx_bytes" title="<%:Receive%> (RX)"></span>
+                <span class="ni-transmit" data-stat="tx_bytes" title="<%:Transmit%> (TX)"></span>
+                <span><%:Total packets%></span>
+                <span class="ni-receive" data-stat="rx_packets" title="<%:Receive%> (RX)"></span>
+                <span class="ni-transmit" data-stat="tx_packets" title="<%:Transmit%> (TX)"></span>
+            </div>
+        </section>
+    </template>
+    <dialog id="ni-dialog" class="fwx-list-modal-panel" aria-labelledby="ni-title">
+        <div class="fwx-list-modal-head">
+            <h3 class="fwx-list-modal-title" id="ni-title" aria-live="polite"></h3>
+            <span class="ni-note" id="ni-step"></span>
+            <button type="button" id="ni-close" class="fwx-list-modal-close" aria-label="<%:Close%>">&times;</button>
+        </div>
+        <div id="ni-progress" aria-hidden="true" hidden></div>
+        <div id="ni-content"></div>
+        <div id="ni-error" class="fwx-list-error" role="alert"></div>
+        <div class="fwx-list-modal-actions">
+            <button type="button" id="ni-next" class="cbi-button cbi-button-add"><%:Save%></button>
+        </div>
+    </dialog>
+    <dialog id="ni-restart" class="fwx-list-modal-panel" aria-labelledby="ni-restart-title">
+        <div class="ni-spinner" aria-hidden="true"></div>
+        <div id="ni-restart-title" class="fwx-list-modal-title"><%:Network is restarting, please wait.%></div>
+        <div id="ni-remaining" role="timer"></div>
+    </dialog>
+</section>
+<script>
+(function () {
+    'use strict';
+    <%+fwx_network/network_helpers%>
+    const statuses = {up:'<%:Connected%>', down:'<%:Disconnected%>', pending:'<%:Connecting%>', unknown:'<%:Unknown%>'};
+    const editable_protocols = {dhcp:'DHCP', static:'<%:Static address%>', pppoe:'<%:PPPoE%>'};
+    const protocols = {...editable_protocols, dhcpv6:'DHCPv6', none:'<%:Unmanaged%>'};
+    const errors = {
+        load_failed:'<%:Load failed%>', bad_request:'<%:Invalid settings%>',
+        bad_name:'<%:Use 1 to 15 letters, digits or underscores. The name loopback is reserved.%>',
+        interface_exists:'<%:This interface name is already in use.%>',
+        duplicate_zone:'<%:Multiple firewall zones have this name. Resolve the duplicates in the firewall settings.%>',
+        bad_zone:'<%:The selected zone is unavailable. Refresh the list and try again.%>',
+        bad_device:'<%:Select an existing device outside a bridge.%>',
+        bad_protocol:'<%:Select a protocol.%>', bad_address:'<%:Check the IPv4 address and netmask.%>',
+        bad_gateway:'<%:Invalid gateway%>', bad_dns:'<%:Invalid DNS address%>',
+        bad_credentials:'<%:Enter your PPPoE username and password.%>',
+        multi_address:'<%:Use advanced mode to change the protocol of a multi-address interface.%>',
+        read_only:'<%:This interface is read-only.%>', not_found:'<%:Interface not found%>',
+        save_failed:'<%:Save failed%>', restore_failed:'<%:Saving failed. Check the network and firewall configuration before retrying.%>',
+        reload_failed:'<%:Settings saved, but a service failed to reload. Check the router before retrying.%>'
+    };
+    let rows = [], devices = [], zones = [], mode, step, draft, original, busy = false;
+
+    <%+fwx_network/uplink_status%>
+    <%+fwx_network/interface_status%>
+
+    function filter_rows() {
+        const needle = by_id('search').value.trim().toLowerCase();
+        const view = by_id('filter').value;
+        let shown = 0;
+        for (const row of rows) {
+            const cell = cells.get(row.name);
+            if (!cell) continue;
+            const live = snapshots.get(row.name) || row;
+            const match = {
+                all:true, mobile:live.cellular, route:live.out4 || live.out6,
+                v6:live.proto === 'dhcpv6' || list(live.ipv6).some(ip => !/^fe[89ab]/i.test(ip)) || list(live.ipv6_pd).length,
+                up:(live.state || row.status) === 'up', down:(live.state || row.status) !== 'up'
+            }[view];
+            const text = [row.name,live.proto,live.l3_device,live.device,live.alias_of,
+                ...list(live.ipv4),...list(live.ipv6),...list(live.ipv6_pd)].join(' ').toLowerCase();
+            cell.line.hidden = !match || !text.includes(needle);
+            if (!cell.line.hidden) shown++;
+        }
+        by_id('count').textContent = shown + ' / ' + rows.length + ' 个接口';
+        by_id('filter-empty').hidden = !rows.length || shown > 0;
+        by_id('table').hidden = !shown;
+        if (ip_anchor && ip_anchor.closest('tr').hidden) hide_ips();
+    }
+    by_id('search').oninput = by_id('filter').onchange = filter_rows;
+
+    function render_list() {
+        const body = by_id('list');
+        const template = by_id('row').content;
+        const fragment = document.createDocumentFragment();
+        hide_ips();
+        cells.clear();
+        const ordered = rows.slice().sort((a, b) => interface_rank(a, snapshots) - interface_rank(b, snapshots));
+        for (const row of ordered) {
+            const line = template.firstElementChild.cloneNode(true);
+            line.querySelector('.fwx-list-name').textContent = row.name;
+            const role = el('span','ni-role');
+            line.querySelector('.fwx-list-name').append(role);
+            if (row.managed) {
+                const dial = el('a','ni-dial','拨号设置 ↗');
+                dial.href = '<%=url("admin/modem/qmodem/dial_overview")%>';
+                line.querySelector('.fwx-list-actions').append(dial);
+            }
+            const ip = line.querySelector('.ni-ip');
+            cells.set(row.name, {line, role,
+                proto:line.querySelector('.ni-proto'), device:line.querySelector('.ni-device'),
+                state:line.querySelector('.fwx-list-status'),
+                tx:line.querySelector('.ni-tx'), rx:line.querySelector('.ni-rx'),
+                ipv4:address_line(ip, 'IPv4'), ipv6:address_line(ip, 'IPv6')
+            });
+            update_row(row, snapshots.get(row.name));
+            for (const action of line.querySelectorAll('button[data-action]')) {
+                const type = action.dataset.action;
+                if (type !== 'view' && row.managed) {
+                    action.remove();
+                } else if (type !== 'view' && !row.editable) {
+                    action.disabled = true;
+                    action.title = errors.read_only;
+                } else {
+                    action.onclick = () => open_row(row, type);
+                }
+            }
+            fragment.append(line);
+        }
+        body.replaceChildren(fragment);
+        by_id('card').hidden = false;
+        by_id('empty').textContent = '<%:No interfaces configured%>';
+        by_id('empty').hidden = rows.length > 0;
+        filter_rows();
+    }
+
+    function clear_list() {
+        hide_ips();
+        cells.clear();
+        by_id('list').replaceChildren();
+        by_id('card').hidden = true;
+    }
+
+    async function refresh(sync = false) {
+        if (busy) return;
+        busy = true;
+        stop_poll();
+        by_id('refresh').disabled = by_id('add').disabled = true;
+        if (!ready) {
+            by_id('card').hidden = false;
+            by_id('table').hidden = true;
+            by_id('empty').hidden = false;
+            by_id('empty').textContent = '<%:Loading...%>';
+            by_id('reconnect').replaceChildren();
+        }
+        try {
+            const data = await rpc('get_interface_list');
+            if (!data || data.list == null) throw Error(errors.load_failed);
+            rows = list(data.list);
+            devices = list(data.devices);
+            zones = list(data.zones);
+            snapshots.clear();
+            pollError = '';
+            render_list();
+            ready = true;
+        } catch (e) {
+            if (!ready) by_id('empty').textContent = e.message;
+            if (!sync || !pollError) show_error(e.message);
+            if (sync) pollError = e.message;
+        } finally {
+            busy = false;
+            by_id('refresh').disabled = false;
+            by_id('add').disabled = !ready;
+            if (ready && !sync) poll_status();
+        }
+    }
+
+    function select_template(type) {
+        if (draft.template === type) return;
+        const wan = type === 'wan', other = wan ? 'lan' : 'wan';
+        let name = type, n = 2;
+        while (rows.some(r => r.name === name))
+            name = type + n++;
+        draft = {template:type, name, device:'', proto:wan ? 'dhcp' : 'static',
+            netmask:'255.255.255.0', forward_zones:zones.some(z => z.name === other) ? [other] : []};
+    }
+
+    function templates() {
+        for (const type of ['lan','wan']) {
+            const label = el('label', 'ni-choice ni-template');
+            const radio = el('input');
+            radio.type = 'radio';
+            radio.name = 'ni-template';
+            radio.value = type;
+            radio.checked = draft.template === type;
+            radio.onchange = () => {
+                if (!radio.checked) return;
+                select_template(type);
+                show_progress(creation_titles().length);
+            };
+            label.append(radio, el('strong','',type.toUpperCase()), el('span','ni-note',type === 'lan' ?
+                '<%:Connect trusted local devices%>' : '<%:Connect to an upstream network%>'));
+            content.append(label);
+        }
+    }
+
+    function form_field(title, key, choices, placeholder) {
+        const input = control(title, key, choices, placeholder);
+        const paired = key === 'ipaddr' || key === 'netmask';
+        input.parentElement.className = paired ? 'fwx-list-field' : 'fwx-list-field is-full';
+        input.className = 'fwx-list-input';
+        return input;
+    }
+
+    function device_field() {
+        const options = [['','<%:Select a device%>']];
+        for (const d of devices) {
+            const users = list(d.users).filter(u => u !== draft.name);
+            let text = d.name;
+            if (d.master) text += ' · <%:Member of%> ' + d.master;
+            if (users.length) text += ' · <%:Used by%> ' + users.join(', ');
+            options.push([d.name, text, d.master && d.name !== original.device]);
+        }
+        if (original.device && !devices.some(d => d.name === original.device))
+            options.push([original.device, original.device + ' · <%:Current device%>']);
+        form_field('<%:Device%>', 'device', options).disabled = !!original.device_locked;
+    }
+
+    function parameters() {
+        const proto = form_field('<%:Protocol%>', 'proto', Object.entries(editable_protocols));
+        proto.classList.add('ni-protocol');
+        proto.onchange = () => {
+            draft.proto = proto.value;
+            if (draft.proto === 'static' && draft.netmask === undefined) draft.netmask = '255.255.255.0';
+            show_step();
+            content.querySelector('select.ni-protocol').focus({preventScroll:true});
+        };
+        if (list(original.addresses).length > 1) {
+            proto.disabled = true;
+            note(errors.multi_address);
+        }
+        if (draft.proto === 'static') {
+            form_field('<%:IP Address%>', 'ipaddr', null, '192.168.2.1');
+            form_field('<%:Netmask%>', 'netmask', null, '255.255.255.0');
+            if (list(original.addresses).length > 1)
+                note('<%:Additional addresses will be retained%> · ' + original.addresses.slice(1).join(', '));
+            form_field('<%:Gateway%>', 'gateway', null, '<%:Optional%>');
+            form_field('DNS', 'dns', null, '<%:Optional, separate addresses with spaces%>');
+        } else if (draft.proto === 'pppoe') {
+            form_field('<%:Username%>', 'username');
+            form_field('<%:Password%>', 'password', null, original.proto === 'pppoe' ?
+                '<%:Leave blank to keep the current password%>' : '');
+        } else {
+            note('<%:The upstream DHCP server assigns the IPv4 address.%>');
+        }
+    }
+
+    function matching_zone_count() {
+        const name = draft.name.trim();
+        return zones.filter(zone => zone.name === name).length;
+    }
+
+    function reuse_zone() {
+        return matching_zone_count() === 1;
+    }
+
+    const reuse_hint = '<%:The existing zone will be reused. Only missing settings will be filled from the template. No firewall or forwarding rules will be added.%>';
+
+    function forwarding() {
+        const wan = draft.template === 'wan';
+        content.append(el('div','ni-field', wan ? '<%:Allow these zones to use this uplink%>' :
+            '<%:Allow access to these zones%>'));
+        if (!zones.length) note('<%:No firewall zones available%>');
+        for (const zone of zones) {
+            choice(zone.name, list(zone.networks).join(', '), draft.forward_zones.includes(zone.name), checked => {
+                draft.forward_zones = draft.forward_zones.filter(z => z !== zone.name);
+                if (checked) draft.forward_zones.push(zone.name);
+            });
+        }
+    }
+
+    function review() {
+        summary('<%:Interface%>', draft.name);
+        summary('<%:Device%>', draft.device);
+        summary('<%:Protocol%>', protocols[draft.proto] || draft.proto);
+        if (draft.proto === 'static') {
+            summary('<%:IP Address%>', draft.ipaddr + ' / ' + draft.netmask);
+            if (list(original.addresses).length > 1) note('<%:Additional addresses will be retained%> · ' + original.addresses.slice(1).join(', '));
+            if (draft.gateway) summary('<%:Gateway%>', draft.gateway);
+            if (draft.dns) summary('DNS', draft.dns);
+        }
+        if (draft.proto === 'pppoe') summary('<%:Username%>', draft.username);
+        if (mode === 'add' && reuse_zone()) {
+            summary('<%:Existing firewall zone%>', draft.name);
+            note(reuse_hint);
+        } else if (mode === 'add') {
+            const wan = draft.template === 'wan';
+            summary('<%:New firewall zone%>', draft.name + ' · ' + draft.template.toUpperCase());
+            summary('<%:Forwarding%>', draft.forward_zones.map(z => wan ?
+                z + ' → ' + draft.name : draft.name + ' → ' + z).join('\n') || '<%:No new forwarding%>');
+            note('<%:A firewall zone will be created automatically.%>');
+        } else {
+            summary('<%:Firewall zones%>', list(original.zones).join(', '));
+            if (mode === 'delete')
+                note('<%:Associated DHCP settings and routes will be removed. The firewall zone will be kept for reuse.%>');
+        }
+        note('<%:Changes take effect immediately and may disconnect this session.%>',true);
+    }
+
+    const secondary = button('', 'cbi-button', () => {
+        if (busy) return;
+        if (mode !== 'add' || step === 0) return dialog.close();
+        step--;
+        show_step();
+    });
+
+    function creation_titles() {
+        const titles = ['<%:Choose a template%>','<%:Name and device%>','<%:Protocol settings%>'];
+        if (!reuse_zone()) titles.push('<%:Forwarding settings%>');
+        titles.push('<%:Confirm creation%>');
+        return titles;
+    }
+
+    function show_progress(total) {
+        by_id('step').className = 'ni-note';
+        by_id('step').textContent = total ? (step + 1) + ' / ' + total : '';
+        const progress = by_id('progress');
+        progress.hidden = !total;
+        progress.replaceChildren();
+        for (let i = 0; i < total; i++) progress.append(el('i',i <= step ? 'ni-filled' : ''));
+    }
+
+    function show_step() {
+        const add = mode === 'add', editing = mode === 'edit';
+        const titles = add ? creation_titles() : [];
+        const last = !add || step === titles.length - 1;
+        by_id('title').textContent = add ? titles[step] : editing ? '<%:Edit interface%> · ' + draft.name :
+            mode === 'delete' ? '<%:Delete interface%>' : '<%:Interface status%> · ' + original.name;
+        dialog.classList.toggle('ni-view', mode === 'view');
+        show_progress(titles.length);
+        by_id('error').classList.remove('ni-loading');
+        by_id('error').setAttribute('role', mode === 'view' ? 'status' : 'alert');
+        by_id('error').textContent = '';
+        if (mode === 'view') {
+            secondary.remove();
+        } else {
+            secondary.textContent = add && step > 0 ? '<%:Back%>' : '<%:Cancel%>';
+            if (!secondary.parentNode) next.before(secondary);
+        }
+        next.className = mode === 'delete' ? 'cbi-button cbi-button-remove' : 'cbi-button cbi-button-add';
+        next.textContent = !last ? '<%:Next%>' : mode === 'delete' ? '<%:Delete%>' : mode === 'view' ?
+            '<%:Close%>' : '<%:Save%>';
+        content.replaceChildren();
+        content.classList.toggle('fwx-list-form-grid', editing || (add && (step === 1 || step === 2)));
+        if (mode === 'view') {
+            build_details();
+        } else if (editing) {
+            device_field();
+            parameters();
+        } else if (last) review();
+        else if (step === 0) templates();
+        else if (step === 1) {
+            const name = form_field('<%:Interface name%>','name');
+            const hint = el('div','ni-note',reuse_hint);
+            hint.hidden = !reuse_zone();
+            content.append(hint);
+            name.addEventListener('input', () => {
+                hint.hidden = !reuse_zone();
+                show_progress(creation_titles().length);
+            });
+            device_field();
+        } else if (step === 2) parameters();
+        else forwarding();
+        content.scrollTop = 0;
+    }
+
+    async function open_row(row, action) {
+        if (busy || dialog.open) return;
+        busy = true;
+        try {
+            mode = action;
+            step = 0;
+            original = action === 'view' ? row : row ? await rpc('get_interface_info',{name:row.name}) : {};
+            if (!original || (row && original.name !== row.name)) throw Error(errors.load_failed);
+            if (row && !original.editable) mode = 'view';
+            draft = {...original, dns:list(original.dns).join(' '), password:''};
+            if (!row) select_template('lan');
+            if (mode === 'view') stop_poll();
+            show_step();
+            dialog.showModal();
+        } catch (e) {
+            show_error(e.message);
+        } finally { busy = false; }
+        if (dialog.open && mode === 'view') poll_status();
+    }
+
+    function ipv4(ip) {
+        const parts = ip.split('.');
+        return parts.length === 4 && parts.every(p => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) < 256);
+    }
+
+    function validate() {
+        if (mode === 'add' && step === 1) {
+            draft.name = draft.name.trim();
+            if (!/^[a-zA-Z0-9_]{1,15}$/.test(draft.name) || draft.name === 'loopback') return errors.bad_name;
+            if (rows.some(r => r.name === draft.name)) return errors.interface_exists;
+            if (matching_zone_count() > 1) return errors.duplicate_zone;
+        }
+        if ((mode === 'add' && step === 1) || mode === 'edit') {
+            if (!draft.device && (mode === 'add' || original.device)) return errors.bad_device;
+        }
+        if ((mode === 'add' && step === 2) || mode === 'edit') {
+            if (draft.proto === 'static') {
+                const mask = draft.netmask || '';
+                if (!ipv4(draft.ipaddr || '') || !ipv4(mask)) return errors.bad_address;
+                const inv = ~mask.split('.').reduce((n, p) => n * 256 + Number(p),0);
+                if ((inv & (inv + 1)) !== 0) return errors.bad_address;
+                if (draft.gateway && !ipv4(draft.gateway)) return errors.bad_gateway;
+                if (draft.dns !== list(original.dns).join(' ') && dns_values().some(ip => !ipv4(ip))) return errors.bad_dns;
+            }
+            if (draft.proto === 'pppoe' && (!draft.username || (!draft.password && original.proto !== 'pppoe')))
+                return errors.bad_credentials;
+        }
+    }
+
+    function dns_values() {
+        return (draft.dns || '').split(/[\s,]+/).filter(Boolean);
+    }
+
+    function request_data() {
+        const data = {name:draft.name};
+        if (mode === 'delete') return data;
+        const changed = key => draft[key] !== original[key];
+        for (const key of ['device','proto'])
+            if (changed(key)) data[key] = draft[key];
+        if (mode === 'add') {
+            data.template = draft.template;
+            if (!reuse_zone()) data.forward_zones = draft.forward_zones;
+        }
+        if (draft.proto === 'static') {
+            for (const key of ['ipaddr','netmask','gateway'])
+                if (changed(key)) data[key] = draft[key] || '';
+            if ((draft.dns || '') !== list(original.dns).join(' ')) data.dns = dns_values();
+        } else if (draft.proto === 'pppoe') {
+            if (changed('username')) data.username = draft.username;
+            if (draft.password) data.password = draft.password;
+        }
+        return data;
+    }
+
+    function invalidate_list() {
+        ready = false;
+        by_id('add').disabled = true;
+        clear_list();
+    }
+
+    function save_lan() {
+        const initial = original, submitted = draft;
+        const ip = draft.proto === 'static' ? draft.ipaddr : '';
+        const reconnect = !ip || original.proto !== 'static' || ip !== original.ipaddr;
+        const wait = by_id('restart'), countdown = by_id('remaining');
+        const hint = el('div', 'ni-login', ip ? '<%:Please log in using the new IP address.%>' :
+            '<%:Check the new LAN IP address and log in again.%>');
+        const link = el('a', '', ip);
+        if (ip) hint.append(link);
+        if (reconnect) wait.append(hint);
+
+        // A LAN address change can disconnect the browser before the reply arrives.
+        const request = rpc('mod_interface', request_data(), true);
+        dialog.close();
+        wait.oncancel = e => e.preventDefault();
+        wait.showModal();
+        const end = Date.now() + 20000;
+        let timer;
+
+        function finish() {
+            clearTimeout(timer);
+            timer = null;
+            hint.remove();
+            wait.close();
+            busy = false;
+        }
+
+        function tick() {
+            const remaining = end - Date.now();
+            if (remaining > 0) {
+                countdown.textContent = '<%:{seconds}s remaining%>'.replace('{seconds}', Math.ceil(remaining / 1000));
+                timer = setTimeout(tick, remaining % 1000 || 1000);
+                return;
+            }
+            finish();
+            if (!reconnect) return refresh();
+            invalidate_list();
+            if (ip) {
+                const url = new URL(window.location.origin);
+                url.pathname = window.L?.env?.scriptname || '/cgi-bin/luci/';
+                url.hostname = ip;
+                link.href = url.href;
+                link.referrerPolicy = 'no-referrer';
+                link.textContent = url.host;
+            }
+            by_id('reconnect').replaceChildren(hint);
+        }
+
+        tick();
+        request.catch(error => {
+            if (!error.code || timer === null) return;
+            finish();
+            if (error.code === 'reload_failed' || error.code === 'restore_failed') {
+                invalidate_list();
+                show_error(error.message);
+                return;
+            }
+            original = initial;
+            draft = submitted;
+            show_step();
+            by_id('error').textContent = error.message;
+            dialog.showModal();
+        });
+    }
+
+    async function advance() {
+        if (busy) return;
+        if (mode === 'view') return dialog.close();
+        const problem = validate();
+        if (problem) {
+            by_id('error').textContent = problem;
+            return;
+        }
+        if (mode === 'add' && step < creation_titles().length - 1) {
+            step++;
+            show_step();
+            return;
+        }
+        busy = true;
+        stop_poll();
+        by_id('error').textContent = '';
+        if (mode === 'edit' && original.name === 'lan') return save_lan();
+        const actions = {add:'add_interface',edit:'mod_interface',delete:'del_interface'};
+        const buttons = dialog.querySelectorAll('button');
+        content.inert = true;
+        buttons.forEach(b => b.disabled = true);
+        try {
+            await rpc(actions[mode], request_data(), true);
+            dialog.close();
+        } catch (e) {
+            if (!e.code || e.code === 'reload_failed' || e.code === 'restore_failed') {
+                dialog.close();
+                show_error(e.message);
+                invalidate_list();
+            } else {
+                if (mode === 'add' && ['duplicate_zone','interface_exists','bad_name','bad_device'].includes(e.code)) {
+                    step = 1;
+                    show_step();
+                }
+                by_id('error').textContent = e.message;
+            }
+            return;
+        } finally {
+            content.inert = false;
+            buttons.forEach(b => b.disabled = false);
+            busy = false;
+        }
+        show_save_result();
+        refresh();
+    }
+
+    dialog.oncancel = e => { if (busy) e.preventDefault(); };
+    dialog.onclose = () => {
+        if (dialog.open) return;
+        content.replaceChildren();
+        trendSamples.length = 0;
+        detailFields = draft = original = null;
+    };
+    by_id('refresh').onclick = () => refresh();
+    by_id('add').onclick = () => open_row(null,'add');
+    by_id('close').onclick = () => dialog.close();
+    next.onclick = advance;
+    document.addEventListener('visibilitychange', () => document.hidden ? stop_poll() : poll_status());
+    window.addEventListener('pagehide', stop_poll);
+    window.addEventListener('pageshow', event => { if (event.persisted) poll_status(); });
+    setInterval(poll_status, 2000);
+    refresh();
+})();
+</script>
+<%+footer%>

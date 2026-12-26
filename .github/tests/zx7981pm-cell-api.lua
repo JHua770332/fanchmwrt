@@ -118,3 +118,4 @@ print("SIM switch receipt, stale requests, interrupted workers and conflicting s
 
 dofile(".github/tests/zx7981pm-theme.lua")
 dofile(".github/tests/zx7981pm-fan.lua")
+dofile(".github/tests/zx7981pm-network.lua")

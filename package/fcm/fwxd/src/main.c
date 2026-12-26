@@ -42,7 +42,6 @@ int g_hnat_init = 0;
 int g_feature_update = 0;
 
 extern void check_and_cleanup_history_data_by_size(void);
-extern void collect_interface_traffic_rate(void);
 
 fwx_status_t g_fwx_status = {
     .internet = 1  
@@ -335,10 +334,6 @@ void fwx_timeout_handler(struct uloop_timeout *t)
         save_all_client_backup_to_files();
     }
     
-    if (count % 2 == 0) {  
-        collect_interface_traffic_rate();
-    }
-
     if (fwx_nl_fd.fd < 0){
         fwx_nl_fd.fd = fwx_netlink_init();
         if (fwx_nl_fd.fd > 0){

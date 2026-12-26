@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include "fwx.h"
 #include "fwx_ipv6.h"
+#include "fwx_network.h"
 #include "network_internal.h"
 
 enum ipv6_mode { MODE_OFF, MODE_ROUTER, MODE_RELAY, MODE_CUSTOM };
@@ -11,7 +12,8 @@ struct ipv6_config {
     struct interface_config cfg;
     section *wan, *lan, *wan6;
     section *upstream, *downstream, *alternate;
-    bool ppp, automatic;
+    bool ppp, automatic, cellular;
+    const char *source;
     const char *blocked;
     json *dump, *wan_state, *v6_state, *lan_state;
 };
@@ -78,9 +80,9 @@ static const char *lookup_services(struct ipv6_config *v)
         section **target = NULL;
         if (eq(name, "lan"))
             target = &v->downstream;
-        else if (eq(name, "wan"))
+        else if (eq(name, v->cellular ? v->source : "wan"))
             target = &v->upstream;
-        else if ((v->wan6 && eq(name, "wan6")) || (v->automatic && eq(name, "wan_6")))
+        else if (!v->cellular && ((v->wan6 && eq(name, "wan6")) || (v->automatic && eq(name, "wan_6"))))
             target = &v->alternate;
         if (target) {
             if (*target)
@@ -97,7 +99,14 @@ static const char *lookup_services(struct ipv6_config *v)
     return NULL;
 }
 
-static const char *load_ipv6(struct ipv6_config *v)
+static bool mobile_client(section *s)
+{
+    return s && visible(s) && !s->anonymous && *opt(s, "modem_config") &&
+           eq(opt(s, "proto"), "dhcpv6") && !eq(s->e.name, "lan") &&
+           !eq(s->e.name, "wan") && !eq(s->e.name, "wan6");
+}
+
+static const char *load_ipv6(struct ipv6_config *v, json *req)
 {
     struct interface_config *cfg = &v->cfg;
     if (load_network_config(cfg) || stat("/etc/config/dhcp", &cfg->original[DHCP]) ||
@@ -105,39 +114,56 @@ static const char *load_ipv6(struct ipv6_config *v)
         return "load_failed";
 
     struct uci_package *net = cfg->pkg[NETWORK];
-    v->wan = uci_lookup_section(cfg->ctx, net, "wan");
+    const char *requested = strval(req, "upstream");
+    if (field(req, "upstream") && (!valid_string(field(req, "upstream"), 64) || !*requested))
+        return "bad_request";
+    v->cellular = *requested && !eq(requested, "wan");
+    if (!v->cellular)
+        v->wan = uci_lookup_section(cfg->ctx, net, "wan");
     v->lan = uci_lookup_section(cfg->ctx, net, "lan");
     section *wan6 = uci_lookup_section(cfg->ctx, net, "wan6");
     const char *proto = option(v->wan, "proto");
     v->ppp = eq(proto, "pppoe");
-    if (belongs_to_wan(v->wan, wan6))
+    if (v->cellular) {
+        wan6 = uci_lookup_section(cfg->ctx, net, requested);
+        if (!mobile_client(wan6))
+            return "upstream_changed";
+        v->wan6 = wan6;
+    } else if (belongs_to_wan(v->wan, wan6))
         v->wan6 = wan6;
     const char *ipv6 = option(v->wan, "ipv6");
     v->automatic = v->ppp && (!*ipv6 || eq(ipv6, "auto"));
 
+    v->source = v->cellular ? requested : (v->automatic ? "wan_6" : "wan6");
     int work_mode = fwx_uci_get_int_value(cfg->ctx, "fwx.network.work_mode");
     v->blocked = lookup_services(v);
     if (work_mode == 1)
         v->blocked = "bypass";
     else if (work_mode != 0)
         v->blocked = "work_mode_unknown";
-    else if (!v->wan || !visible(v->wan))
+    else if (!v->cellular && (!v->wan || !visible(v->wan)))
         v->blocked = "no_wan";
     else if (!v->lan || !visible(v->lan))
         v->blocked = "no_lan";
+    else if (v->cellular && (flag(v->upstream, "master", false) ||
+                              flag(v->wan6, "extendprefix", false)))
+        v->blocked = "modem_managed";
+    else if (!v->cellular && wan6 && *opt(wan6, "modem_config"))
+        v->blocked = "wan6_conflict";
     else if (wan6 && !v->wan6)
         v->blocked = "wan6_conflict";
     else if (v->ppp && (v->automatic || !v->wan6) &&
              uci_lookup_section(cfg->ctx, net, "wan_6"))
         v->blocked = "wan_6_conflict";
-    else if (!v->ppp && !eq(proto, "dhcp") && !eq(proto, "static"))
+    else if (!v->cellular && !v->ppp && !eq(proto, "dhcp") && !eq(proto, "static"))
         v->blocked = "unsupported_wan";
 
     v->dump = netifd_interfaces(NULL);
     json *items = field(v->dump, "interface");
     if (!json_object_is_type(items, json_type_array))
         return v->blocked ? NULL : "load_failed";
-    v->wan_state = find_by(items, "interface", "wan");
+    if (!v->cellular)
+        v->wan_state = find_by(items, "interface", "wan");
     v->lan_state = find_by(items, "interface", "lan");
     if (v->automatic) {
         json *child = find_by(items, "interface", "wan_6");
@@ -145,7 +171,7 @@ static const char *load_ipv6(struct ipv6_config *v)
             v->v6_state = child;
     }
     if (!v->v6_state && v->wan6)
-        v->v6_state = find_by(items, "interface", "wan6");
+        v->v6_state = find_by(items, "interface", v->wan6->e.name);
     return NULL;
 }
 
@@ -183,7 +209,7 @@ static enum ipv6_mode current_mode(struct ipv6_config *v)
     if (valid_assignment(length) && inactive(up) && service_mode(lan, "server", "disabled") &&
         flag(lan, "ra_slaac", true) && !eq(opt(client, "reqprefix"), "no") &&
         flag(client, "delegate", true) && flag(lan, "dhcpv6_na", true) &&
-        accepts_prefix(v->lan, v->automatic ? "wan_6" : "wan6"))
+        accepts_prefix(v->lan, v->source))
         return MODE_ROUTER;
     if (!*length && flag(up, "master", false) && service_mode(up, "relay", "relay") &&
         service_mode(lan, "relay", "relay") && flag(lan, "ra_slaac", true))
@@ -263,6 +289,17 @@ static json *describe_ipv6(struct ipv6_config *v)
     json_object_object_add(data, "mode", json_object_new_int(current_mode(v)));
     json_object_object_add(data, "configurable", json_object_new_boolean(!v->blocked));
     put_text(data, "reason", v->blocked);
+    put_text(data, "upstream", v->cellular ? v->source : "wan");
+    append_default_devices(data);
+    json *clients = array_field(data, "mobile_clients");
+    struct uci_element *e;
+    uci_foreach_element(&v->cfg.pkg[NETWORK]->sections, e) {
+        section *s = uci_to_section(e);
+        if (mobile_client(s))
+            append(clients, e->name);
+    }
+    const char *device = strval(v->v6_state, "l3_device");
+    put_text(wan, "device", *device ? device : strval(v->wan_state, "l3_device"));
     array_field(wan, "gateways");
     array_field(wan, "dns");
     read_state(wan, v->v6_state, false);
@@ -286,8 +323,7 @@ static void shared_prefixes(struct ipv6_config *v, json *shared)
             observed = true;
             json_object_object_foreach(assigned, name, subnet) {
                 (void)subnet;
-                if (!eq(name, "lan") && !eq(name, "wan") && !eq(name, "wan6") &&
-                    !eq(name, "wan_6"))
+                if (!eq(name, "lan") && !eq(name, v->source) && (v->cellular || !eq(name, "wan")))
                     add_unique(shared, name);
             }
         }
@@ -299,7 +335,7 @@ static void shared_prefixes(struct ipv6_config *v, json *shared)
             section *s = uci_to_section(e);
             if (visible(s) && s != v->lan && s != v->wan && s != v->wan6 &&
                 valid_assignment(opt(s, "ip6assign")) &&
-                (accepts_prefix(s, "wan") || accepts_prefix(s, v->automatic ? "wan_6" : "wan6")))
+                ((!v->cellular && accepts_prefix(s, "wan")) || accepts_prefix(s, v->source)))
                 add_unique(shared, e->name);
         }
     }
@@ -358,6 +394,7 @@ static json *switch_impact(struct ipv6_config *v, enum ipv6_mode mode)
         json_object_put(impact);
         return NULL;
     }
+    put_text(impact, "upstream", v->cellular ? v->source : "wan");
     json_object_object_add(impact, "mode", json_object_new_int(mode));
     return impact;
 }
@@ -455,7 +492,7 @@ static const char *configure_ipv6(struct ipv6_config *v, enum ipv6_mode mode)
     }
     /* A custom prefix filter may admit only ULA or another WAN. Keep its
      * existing sources and allow the default client when selecting Router. */
-    const char *source = v->ppp && !v->wan6 ? "wan_6" : "wan6";
+    const char *source = v->cellular ? v->source : (v->ppp && !v->wan6 ? "wan_6" : "wan6");
     if (mode == MODE_ROUTER && !accepts_prefix(v->lan, source) &&
         iface_add_list_value(v->lan, "ip6class", source))
         return "save_failed";
@@ -493,6 +530,10 @@ static const char *change_ipv6(struct ipv6_config *v, json *req, json *data)
         json_object_get_int64(value) > MODE_RELAY)
         return "bad_request";
     enum ipv6_mode mode = json_object_get_int(value);
+    /* QModem recreates its own RA master on redial. Do not set up a competing
+     * relay or silently change the modem PDP from this router settings page. */
+    if (v->cellular && mode == MODE_RELAY)
+        return "modem_managed";
     json_object_object_add(data, "mode", json_object_new_int(mode));
     if (current_mode(v) == mode)
         return NULL;
@@ -508,7 +549,7 @@ static const char *change_ipv6(struct ipv6_config *v, json *req, json *data)
 static json *ipv6_request(json *req, bool write)
 {
     struct ipv6_config v = {0};
-    const char *error = load_ipv6(&v);
+    const char *error = load_ipv6(&v, req);
     json *data = NULL;
     if (!error) {
         if (write) {

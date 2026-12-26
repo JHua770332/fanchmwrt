@@ -95,10 +95,12 @@ static void describe_interface(section *s, json *row, json *state, json *zones,
     put_text(row, "name", name);
     put_text(row, "proto", proto);
     put_text(row, "device", device_of(s));
+    json_object_object_add(row, "cellular", json_object_new_boolean(cellular_interface(s)));
+    json_object_object_add(row, "managed", json_object_new_boolean(*opt(s, "modem_config") != 0));
     json_object_object_add(row, "device_locked", json_object_new_boolean(legacy_bridge(s)));
     put_text(row, "l3_device", strval(state, "l3_device"));
     put_text(row, "status", interface_state_name(state));
-    json_object_object_add(row, "editable", json_object_new_boolean(supported(proto) && !s->anonymous));
+    json_object_object_add(row, "editable", json_object_new_boolean(supported(proto) && !s->anonymous && !*opt(s, "modem_config")));
     if (eq(proto, "pppoe"))
         put_text(row, "username", opt(s, "username"));
     if (eq(proto, "static"))
@@ -572,7 +574,7 @@ static const char *process_request(struct interface_config *cfg, enum operation 
             *data = read_interfaces(cfg, s);
             return NULL;
         }
-        if (!supported(opt(s, "proto")) || s->anonymous)
+        if (!supported(opt(s, "proto")) || s->anonymous || *opt(s, "modem_config"))
             return "read_only";
     }
     const char *error = op == DEL_IFACE ? delete_interface(cfg, name) : write_interface(cfg, req, s);

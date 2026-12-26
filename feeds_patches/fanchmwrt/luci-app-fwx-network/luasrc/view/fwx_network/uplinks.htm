@@ -1,0 +1,22 @@
+<style>
+.ni-uplinks { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:0 0 14px }
+.ni-uplinks > div { min-width:0; padding:14px 16px; border-radius:12px }
+.ni-uplinks span, .ni-uplinks small { display:block; font-size:12px; font-weight:400; color:var(--fwx-list-text-secondary); line-height:1.5 }
+.ni-uplinks strong { display:block; margin:5px 0 3px; font-size:19px; font-weight:600; overflow-wrap:anywhere; line-height:1.4 }
+.ni-uplinks small { overflow-wrap:anywhere }
+.ni-uplinks a, .ni-links a { color:var(--fwx-tint-text,var(--primary-color-high,#287be0)); text-decoration:none }
+.ni-uplinks a:hover, .ni-links a:hover { text-decoration:underline }
+.ni-links { display:flex; gap:10px 20px; flex-wrap:wrap; font-size:13px; margin:12px 0 }
+@media(max-width:650px) {
+    .ni-uplinks { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+    .ni-uplinks > div { padding:12px }
+    .ni-uplinks > div:last-child { grid-column:1/-1 }
+    .ni-uplinks strong { font-size:16px }
+}
+.fwx-list-page .ni-uplinks .fwx-list-card { background:var(--fwx-list-surface); border:1px solid var(--fwx-list-border) }
+</style>
+<div class="ni-uplinks">
+    <div class="fwx-list-card"><span>IPv4 默认出口</span><strong id="ni-out4">—</strong><small id="ni-out4-label">读取中…</small></div>
+    <div class="fwx-list-card"><span>IPv6 默认出口</span><strong id="ni-out6">—</strong><small id="ni-out6-label">读取中…</small></div>
+    <div class="fwx-list-card"><span>实时流量监控</span><strong id="ni-monitor">—</strong><small><a href="<%=url("admin/fwx_advance/dashboard_setting")%>">调整监控网卡 ↗</a></small></div>
+</div>

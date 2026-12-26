@@ -87,25 +87,7 @@ static void add_app_icon_missing_flag(struct json_object *obj, int appid)
 }
 
 #define MAX_INTERFACE_TRAFFIC_POINTS 60
-#define INTERFACE_TRAFFIC_INTERVAL 2  
 #define FWX_USER_SESSION_PROC_PATH "/proc/net/fwx_user"
-
-typedef struct interface_traffic_node {
-    struct list_head list;
-    unsigned long long up_bytes;      
-    unsigned long long down_bytes;    
-    unsigned int up_rate;             
-    unsigned int down_rate;           
-    u_int32_t timestamp;              
-} interface_traffic_node_t;
-
-
-static LIST_HEAD(interface_traffic_list);
-static int interface_traffic_count = 0;
-static char g_interface_name[16] = {0};  
-static unsigned long long last_up_bytes = 0;
-static unsigned long long last_down_bytes = 0;
-static u_int32_t last_traffic_time = 0;
 
 struct ubus_context *ubus_ctx = NULL;
 static struct blob_buf b;
@@ -6048,7 +6030,7 @@ static struct json_object *get_dashboard_network_status(void) {
 
     int work_mode = 1; 
     if (uci_ctx) {
-        work_mode = fwx_uci_get_int_value(uci_ctx, "appfilter.global.work_mode");
+        work_mode = fwx_uci_get_int_value(uci_ctx, "fwx.network.work_mode");
         if (work_mode < 0) work_mode = 1;
     }
     json_object_object_add(network_status, "work_mode", json_object_new_int(work_mode));
@@ -6444,353 +6426,129 @@ static struct json_object *get_dashboard_active_host(void) {
 
 
 
-static int get_interface_device(const char *interface_name, char *device_name, size_t device_name_len) {
-    struct uci_context *uci_ctx = uci_alloc_context();
-    if (!uci_ctx) {
-        LOG_ERROR("get_interface_device: failed to allocate UCI context\n");
-        return -1;
-    }
-    
-    char uci_key[128] = {0};
-    snprintf(uci_key, sizeof(uci_key), "network.%s.device", interface_name);
-    
-    int ret = fwx_uci_get_value(uci_ctx, uci_key, device_name, device_name_len);
-    uci_free_context(uci_ctx);
-    
-    if (ret != 0) {
-        LOG_ERROR("get_interface_device: failed to get device for interface %s\n", interface_name);
-        return -1;
-    }
-    
-    return 0;
-}
+/* Use the same 2s monotonic, ifindex-checked samples as Interface Management.
+ * The stored preference must never become the last transient USB device. */
+static char default4[16], default6[16], monitored[16];
+static int64_t traffic_up[MAX_INTERFACE_TRAFFIC_POINTS], traffic_down[MAX_INTERFACE_TRAFFIC_POINTS];
+static int fixed_missing;
 
-
-static int read_interface_traffic(const char *ifname, unsigned long long *up_bytes, unsigned long long *down_bytes) {
-    FILE *netdev_fp = fopen("/proc/net/dev", "r");
-    if (!netdev_fp) {
-        LOG_ERROR("read_interface_traffic: failed to open /proc/net/dev\n");
-        return -1;
-    }
-    
-    char line[512];
-    int found = 0;
-    
-
-    fgets(line, sizeof(line), netdev_fp);
-    fgets(line, sizeof(line), netdev_fp);
-    
-    while (fgets(line, sizeof(line), netdev_fp)) {
-        char interface[32] = {0};
-        unsigned long long rx_pkts, rx_errs, rx_drop, rx_fifo, rx_frame, rx_compressed, rx_multicast;
-        unsigned long long tx_pkts, tx_errs, tx_drop, tx_fifo, tx_colls, tx_carrier, tx_compressed;
-        unsigned long long rx_bytes = 0, tx_bytes = 0;
-        
-
-        char *colon = strchr(line, ':');
-        if (colon) {
-            int ifname_len = colon - line;
-            if (ifname_len > 0 && ifname_len < sizeof(interface)) {
-                strncpy(interface, line, ifname_len);
-                interface[ifname_len] = '\0';
-                str_trim(interface);
-                
-
-                if (sscanf(colon + 1, "%llu %llu %llu %llu %llu %llu %llu %llu %llu", 
-                           &rx_bytes, &rx_pkts, &rx_errs, &rx_drop, &rx_fifo, &rx_frame, &rx_compressed, &rx_multicast, &tx_bytes) >= 9) {
-                    if (strcmp(interface, ifname) == 0) {
-                        *down_bytes = rx_bytes;  
-                        *up_bytes = tx_bytes;    
-                        found = 1;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    
-    fclose(netdev_fp);
-    return found ? 0 : -1;
-}
-
-
-static void add_interface_traffic_point(unsigned long long up_bytes, unsigned long long down_bytes) {
-    u_int32_t current_time = time(NULL);
-    unsigned int up_rate = 0;
-    unsigned int down_rate = 0;
-    
-
-    if (last_traffic_time > 0 && current_time > last_traffic_time) {
-        unsigned long long up_diff = (up_bytes > last_up_bytes) ? (up_bytes - last_up_bytes) : 0;
-        unsigned long long down_diff = (down_bytes > last_down_bytes) ? (down_bytes - last_down_bytes) : 0;
-        unsigned int time_diff = current_time - last_traffic_time;
-        
-        if (time_diff > 0) {
-            up_rate = (unsigned int)(up_diff / time_diff);
-            down_rate = (unsigned int)(down_diff / time_diff);
-        }
-    }
-    
-
-    interface_traffic_node_t *node = (interface_traffic_node_t *)calloc(1, sizeof(interface_traffic_node_t));
-    if (!node) {
+static void get_default_route_device(FILE *fp, int ipv6, struct json_object *samples, char *device)
+{
+    char line[512], name[16];
+    unsigned int best = 0;
+    device[0] = '\0';
+    if (!fp)
         return;
-    }
-    
-    node->up_bytes = up_bytes;
-    node->down_bytes = down_bytes;
-    node->up_rate = up_rate;
-    node->down_rate = down_rate;
-    node->timestamp = current_time;
-    
-
-    list_add(&node->list, &interface_traffic_list);
-    interface_traffic_count++;
-    
-
-    if (interface_traffic_count > MAX_INTERFACE_TRAFFIC_POINTS) {
-        interface_traffic_node_t *old_node = list_last_entry(&interface_traffic_list, interface_traffic_node_t, list);
-        list_del(&old_node->list);
-        free(old_node);
-        interface_traffic_count--;
-    }
-    
-
-    last_up_bytes = up_bytes;
-    last_down_bytes = down_bytes;
-    last_traffic_time = current_time;
-    
-    LOG_DEBUG("add_interface_traffic_point: up_rate=%u B/s, down_rate=%u B/s\n", up_rate, down_rate);
-}
-
-static int netdev_exists(const char *ifname)
-{
-    FILE *fp = fopen("/proc/net/dev", "r");
-    if (!fp)
-        return 0;
-
-    char line[512];
-    int line_num = 0;
-    int found = 0;
-
     while (fgets(line, sizeof(line), fp)) {
-        line_num++;
-        if (line_num <= 2)
+        unsigned int metric, flags, dest, mask;
+        if (ipv6) {
+            char addr[33];
+            if (sscanf(line, "%32s %x %*s %*s %*s %x %*s %*s %x %15s",
+                       addr, &mask, &metric, &flags, name) != 5 ||
+                strcmp(addr, "00000000000000000000000000000000") || mask)
+                continue;
+        } else if (sscanf(line, "%15s %x %*s %x %*s %*s %u %x",
+                          name, &dest, &flags, &metric, &mask) != 5 || dest || mask) {
             continue;
-
-        char *colon = strchr(line, ':');
-        if (!colon)
-            continue;
-
-        int len = (int)(colon - line);
-        if (len <= 0 || len >= 32)
-            continue;
-
-        char iface[32] = {0};
-        memcpy(iface, line, len);
-        iface[len] = '\0';
-        str_trim(iface);
-
-        if (strcmp(iface, ifname) == 0) {
-            found = 1;
-            break;
         }
+        /* RTF_UP, !RTF_REJECT. Ignore loopback and interfaces lost on hotplug. */
+        if (!(flags & 1) || (flags & 0x200) || !strcmp(name, "lo") ||
+            !json_object_object_get(samples, name) || (*device && metric >= best))
+            continue;
+        best = metric;
+        strcpy(device, name);
     }
-
     fclose(fp);
-    return found;
 }
 
-static int get_default_route_device(char *device, size_t len)
+void append_default_devices(struct json_object *data)
 {
-    if (!device || len == 0)
-        return -1;
-
-    FILE *fp = fopen("/proc/net/route", "r");
-    if (!fp)
-        return -1;
-
-    char line[256];
-    int found = 0;
-    unsigned int best_metric = 0;
-    char best_iface[16] = {0};
-
-    while (fgets(line, sizeof(line), fp)) {
-        char iface[16] = {0};
-        char dest[16] = {0};
-        char gateway[16] = {0};
-        unsigned int flags = 0;
-        int refcnt = 0, use = 0;
-        unsigned int metric = 0;
-
-        if (sscanf(line, "%15s %15s %15s %x %d %d %u",
-                   iface, dest, gateway, &flags, &refcnt, &use, &metric) < 7)
-            continue;
-
-        if (strcmp(iface, "Iface") == 0 || strcmp(dest, "00000000") != 0)
-            continue;
-        if ((flags & 0x1) == 0)   /* RTF_UP */
-            continue;
-
-        if (!found || metric < best_metric) {
-            found = 1;
-            best_metric = metric;
-            strncpy(best_iface, iface, sizeof(best_iface) - 1);
-        }
-    }
-
-    fclose(fp);
-
-    if (!found || strlen(best_iface) == 0)
-        return -1;
-
-    strncpy(device, best_iface, len - 1);
-    device[len - 1] = '\0';
-    return 0;
+    json_object_object_add(data, "default4", json_object_new_string(default4));
+    json_object_object_add(data, "default6", json_object_new_string(default6));
+    json_object_object_add(data, "monitor", json_object_new_string(monitored));
 }
 
-static int is_default_route_device(const char *ifname)
+/* Pre-upgrade builds saved the detected uplink (or fallback br-lan) as a
+ * preference. New manual selections are explicit, including fixed br-lan. */
+static int is_uplink_ifname(const char *name)
 {
-    char def[16] = {0};
-    if (get_default_route_device(def, sizeof(def)) != 0)
-        return 0;
-    return strcmp(def, ifname) == 0;
-}
-
-/* 是否为上行/拨号口命名 (wan / wwanN / pppoe-* / usb* 等), 这类接口的监控值允许自动跟随默认路由 */
-static int is_uplink_ifname(const char *ifname)
-{
-    static const char *const prefixes[] = { "wan", "wwan", "pppoe", "ppp", "usb", NULL };
-    int i;
-
-    if (!ifname || !ifname[0])
-        return 0;
-    for (i = 0; prefixes[i]; i++) {
-        if (strncmp(ifname, prefixes[i], strlen(prefixes[i])) == 0)
+    static const char *const prefixes[] = {
+        "wan", "wwan", "ppp", "usb", "eth", "rmnet", "mhi", "qmimux", "cdc", "modem", NULL
+    };
+    for (int i = 0; prefixes[i]; i++)
+        if (!strncmp(name, prefixes[i], strlen(prefixes[i])))
             return 1;
-    }
     return 0;
+}
+
+static void monitor_preference(char *name, size_t size)
+{
+    char value[64] = {0};
+    struct uci_context *ctx = uci_alloc_context();
+    if (ctx) {
+        fwx_uci_get_value(ctx, "fwx.dashboard.monitor_device", value, sizeof(value));
+        uci_free_context(ctx);
+    }
+    const char *pref = value;
+    if (!strncmp(value, "fixed:", 6))
+        pref += 6;
+    else if (is_uplink_ifname(value) || !strcmp(value, "br-lan"))
+        pref = "auto";
+    snprintf(name, size, "%s", *pref ? pref : "auto");
 }
 
 static void reset_interface_traffic_history(void)
 {
-    interface_traffic_node_t *node = NULL;
-    interface_traffic_node_t *tmp = NULL;
-
-    list_for_each_entry_safe(node, tmp, &interface_traffic_list, list) {
-        list_del(&node->list);
-        free(node);
-    }
-    interface_traffic_count = 0;
-    last_up_bytes = 0;
-    last_down_bytes = 0;
-    last_traffic_time = 0;
+    memset(traffic_up, 0, sizeof(traffic_up));
+    memset(traffic_down, 0, sizeof(traffic_down));
 }
 
-void check_and_update_monitor_device(void) {    
-    char monitor_device[64] = {0};
-    char wan_device_name[16] = {0};
-    char target[16] = {0};
-    int need_commit = 0;
+void collect_interface_traffic_rate(struct json_object *samples)
+{
+    char pref[64];
+    monitor_preference(pref, sizeof(pref));
+    get_default_route_device(fopen("/proc/net/route", "r"), 0, samples, default4);
+    get_default_route_device(fopen("/proc/net/ipv6_route", "r"), 1, samples, default6);
+    const char *name = *default4 ? default4 : default6;
+    int fixed = strcmp(pref, "auto") != 0;
+    fixed_missing = fixed && !json_object_object_get(samples, pref);
+    if (fixed && !fixed_missing)
+        name = pref;
 
-    struct uci_context *uci_ctx = uci_alloc_context();
-    if (!uci_ctx)
-        return;
-    
-    int ret = fwx_uci_get_value(uci_ctx, "fwx.dashboard.monitor_device", monitor_device, sizeof(monitor_device));
-    if (ret == 0 && strlen(monitor_device) > 0) {
-        strncpy(target, monitor_device, sizeof(target) - 1);
-    }
-    else {
-        /* 未配置: 自动跟随当前默认路由出口, 无默认路由时退回 wan 设备 / br-lan */
-        if (get_default_route_device(target, sizeof(target)) != 0) {
-            if (get_interface_device("wan", wan_device_name, sizeof(wan_device_name)) == 0 && strlen(wan_device_name) > 0) {
-                strncpy(target, wan_device_name, sizeof(target) - 1);
-            } else {
-                strcpy(target, "br-lan");
-            }
-        }
-        need_commit = 1;
-    }
-
-    if (strlen(target) > 0) {
-        if (!netdev_exists(target)) {
-            /* 拨号口 (wan / wwanN) 暂时不存在 (重拨/掉线) 时不改配置, 等它恢复;
-               其它不存在的设备 (如旧配置/别的板子) 回退到 br-lan */
-            if (!is_uplink_ifname(target)) {
-                LOG_WARN("monitor_device '%s' not found in /proc/net/dev, fallback to 'br-lan'\n", target);
-                strcpy(target, "br-lan");
-                need_commit = 1;
-            }
-        } else if (is_uplink_ifname(target) && !is_default_route_device(target)) {
-            /* 旧默认值 'wan' 或拨号口 wwanN 不是当前默认路由出口 (如 QModem 拨号走 wwan0) 时,
-               自动跟随默认路由出口; 用户手动选择的其它设备 (br-lan / lanN / 无线口等) 保持不动 */
-            char def[16] = {0};
-            if (get_default_route_device(def, sizeof(def)) == 0 && strcmp(def, target) != 0) {
-                LOG_WARN("monitor_device '%s' is not the default route egress, follow '%s'\n", target, def);
-                strncpy(target, def, sizeof(target) - 1);
-                need_commit = 1;
-            }
-        }
-    }
-
-    if (strlen(target) > 0 && strcmp(target, g_interface_name) != 0) {
-        strncpy(g_interface_name, target, sizeof(g_interface_name) - 1);
-        g_interface_name[sizeof(g_interface_name) - 1] = '\0';
+    struct json_object *entry = json_object_object_get(samples, name);
+    struct json_object *stats = entry ? json_object_object_get(entry, "stats") : NULL;
+    struct json_object *tx = stats ? json_object_object_get(stats, "tx_speed") : NULL;
+    struct json_object *rx = stats ? json_object_object_get(stats, "rx_speed") : NULL;
+    if (strcmp(name, monitored) || !tx || !rx) {
         reset_interface_traffic_history();
-        LOG_INFO("monitor device set to '%s'\n", g_interface_name);
+        snprintf(monitored, sizeof(monitored), "%s", name);
     }
+    if (!tx || !rx)
+        return;
 
-    if (need_commit && strlen(g_interface_name) > 0) {
-        fwx_uci_set_value(uci_ctx, "fwx.dashboard.monitor_device", g_interface_name);
-        fwx_uci_commit(uci_ctx, "fwx");
-    }
-    uci_free_context(uci_ctx);
+    /* Left-pad with zeros. The last element is always the most recent rate. */
+    const size_t last = MAX_INTERFACE_TRAFFIC_POINTS - 1;
+    memmove(traffic_up, traffic_up + 1, last * sizeof(*traffic_up));
+    memmove(traffic_down, traffic_down + 1, last * sizeof(*traffic_down));
+    traffic_up[last] = json_object_get_int64(tx);
+    traffic_down[last] = json_object_get_int64(rx);
 }
 
-
-void collect_interface_traffic_rate(void) {
-    static int recheck_tick = 0;
-    unsigned long long up_bytes = 0, down_bytes = 0;
-
-    recheck_tick++;
-    if (strlen(g_interface_name) == 0 || (recheck_tick % 5) == 0) {
-        check_and_update_monitor_device();
-        if (strlen(g_interface_name) == 0) {
-            return;
-        }
+static struct json_object *get_dashboard_interface_traffic(void)
+{
+    struct json_object *data = json_object_new_object();
+    struct json_object *array = json_object_new_array();
+    json_object_object_add(data, "interface", json_object_new_string(monitored));
+    json_object_object_add(data, "fallback", json_object_new_boolean(fixed_missing));
+    for (int i = 0; i < MAX_INTERFACE_TRAFFIC_POINTS; i++) {
+        struct json_object *point = json_object_new_object();
+        json_object_object_add(point, "up", json_object_new_int64(traffic_up[i]));
+        json_object_object_add(point, "down", json_object_new_int64(traffic_down[i]));
+        json_object_array_add(array, point);
     }
-
-    if (read_interface_traffic(g_interface_name, &up_bytes, &down_bytes) == 0)
-        add_interface_traffic_point(up_bytes, down_bytes);
+    json_object_object_add(data, "traffic", array);
+    return data;
 }
-
-static struct json_object *get_dashboard_interface_traffic(void) {
-    struct json_object *interface_traffic = json_object_new_object();
-    json_object_object_add(interface_traffic, "interface", json_object_new_string(g_interface_name));
-    struct json_object *traffic_array = json_object_new_array();
-    interface_traffic_node_t *node = NULL;
-    list_for_each_entry_reverse(node, &interface_traffic_list, list) {
-        struct json_object *traffic = json_object_new_object();
-        json_object_object_add(traffic, "up", json_object_new_int64(node->up_rate));
-        json_object_object_add(traffic, "down", json_object_new_int64(node->down_rate));
-        json_object_array_add(traffic_array, traffic);
-    }
-    
-    int current_count = interface_traffic_count;
-    while (current_count < MAX_INTERFACE_TRAFFIC_POINTS) {
-        struct json_object *traffic = json_object_new_object();
-        json_object_object_add(traffic, "up", json_object_new_int64(0));
-        json_object_object_add(traffic, "down", json_object_new_int64(0));
-        json_object_array_add(traffic_array, traffic);
-        current_count++;
-    }
-    
-    json_object_object_add(interface_traffic, "traffic", traffic_array);
-    
-    return interface_traffic;
-}
-
 
 struct json_object *fwx_api_get_dashboard_common(struct json_object *req_obj) {
     struct json_object *data_obj = json_object_new_object();
@@ -8683,27 +8441,12 @@ struct json_object *fwx_api_get_device_list(struct json_object *req_obj) {
 
 
 struct json_object *fwx_api_get_dashboard_param(struct json_object *req_obj) {
-    LOG_DEBUG("fwx_api_get_dashboard_param: called\n");
-    
-    struct uci_context *uci_ctx = uci_alloc_context();
-    if (!uci_ctx) {
-        LOG_ERROR("Failed to allocate UCI context\n");
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
-    
-    char monitor_device[64] = {0};
-    int ret = fwx_uci_get_value(uci_ctx, "fwx.dashboard.monitor_device", monitor_device, sizeof(monitor_device));
-    if (ret != 0) {
-        monitor_device[0] = '\0';
-    }
-    
-    uci_free_context(uci_ctx);
-    
-    struct json_object *data_obj = json_object_new_object();
-    json_object_object_add(data_obj, "monitor_device", json_object_new_string(monitor_device));
-    
-    LOG_DEBUG("fwx_api_get_dashboard_param: monitor_device=%s\n", monitor_device);
-    return fwx_gen_api_response_data(API_CODE_SUCCESS, data_obj);
+    char pref[64];
+    monitor_preference(pref, sizeof(pref));
+    struct json_object *data = json_object_new_object();
+    json_object_object_add(data, "monitor_device", json_object_new_string(pref));
+    append_default_devices(data);
+    return fwx_gen_api_response_data(API_CODE_SUCCESS, data);
 }
 
 struct json_object *fwx_api_get_init_status(struct json_object *req_obj) {
@@ -8748,24 +8491,25 @@ struct json_object *fwx_api_set_dashboard_param(struct json_object *req_obj) {
         return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
     }
     
-    const char *monitor_device = json_object_get_string(monitor_device_obj);
-    
-    struct uci_context *uci_ctx = uci_alloc_context();
-    if (!uci_ctx) {
-        LOG_ERROR("Failed to allocate UCI context\n");
+    const char *name = json_object_get_string(monitor_device_obj);
+    if (!json_object_is_type(monitor_device_obj, json_type_string) || !name || !*name ||
+        strlen(name) > 15 || strlen(name) != (size_t)json_object_get_string_len(monitor_device_obj) ||
+        !strcmp(name, "lo") || strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.") != strlen(name))
         return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
+
+    char value[32];
+    snprintf(value, sizeof(value), "%s%s", !strcmp(name, "auto") ? "" : "fixed:", name);
+    struct uci_context *ctx = uci_alloc_context();
+    struct uci_package *pkg = NULL;
+    int failed = !ctx || uci_load(ctx, "fwx", &pkg);
+    if (!failed) {
+        struct uci_ptr ptr = { .p = pkg, .s = uci_lookup_section(ctx, pkg, "dashboard"),
+                               .option = "monitor_device", .value = value };
+        failed = !ptr.s || uci_set(ctx, &ptr) || uci_commit(ctx, &pkg, false);
     }
-    
-    if (monitor_device && strlen(monitor_device) > 0) {
-        fwx_uci_set_value(uci_ctx, "fwx.dashboard.monitor_device", (char *)monitor_device);
-        fwx_uci_commit(uci_ctx, "fwx");
-        g_interface_name[0] = '\0';
-    }
-    
-    uci_free_context(uci_ctx);
-    
-    LOG_DEBUG("fwx_api_set_dashboard_param: set monitor_device=%s\n", monitor_device ? monitor_device : "(empty)");
-    return fwx_gen_api_response_data(API_CODE_SUCCESS, NULL);
+    if (ctx)
+        uci_free_context(ctx);
+    return fwx_gen_api_response_data(failed ? API_CODE_ERROR : API_CODE_SUCCESS, NULL);
 }
 
 typedef struct json_object * (*fwx_api_handler)(struct json_object *data_obj);

@@ -11,7 +11,7 @@
 static const char *const paths[] = {
     [NETWORK] = "/etc/config/network", [FIREWALL] = "/etc/config/firewall",
     [DHCP] = "/etc/config/dhcp", [WIRELESS] = "/etc/config/wireless",
-    [LUCI] = "/etc/config/luci"
+    [LUCI] = "/etc/config/luci", [FWX_SETTINGS] = "/etc/config/fwx"
 };
 
 int load_network_config(struct interface_config *cfg)
@@ -22,12 +22,19 @@ int load_network_config(struct interface_config *cfg)
     return uci_load(cfg->ctx, paths[NETWORK], &cfg->pkg[NETWORK]);
 }
 
+int load_work_config(struct interface_config *cfg)
+{
+    return load_network_config(cfg) ||
+           stat(paths[FWX_SETTINGS], &cfg->original[FWX_SETTINGS]) ||
+           uci_load(cfg->ctx, paths[FWX_SETTINGS], &cfg->pkg[FWX_SETTINGS]);
+}
+
 int load_interface_config(struct interface_config *cfg, bool deleting)
 {
     if (load_network_config(cfg))
         return -1;
     for (int i = 0; i < CONFIG_COUNT; i++) {
-        if (i == NETWORK)
+        if (i == NETWORK || i == FWX_SETTINGS)
             continue;
         bool optional = i != FIREWALL;
         if (optional && !deleting)
@@ -151,7 +158,8 @@ const char *apply_interface_config(struct interface_config *cfg)
     int failed = 0;
     if (cfg->changed[FIREWALL])
         failed |= system("/etc/init.d/firewall reload");
-    failed |= system("/etc/init.d/network reload");
+    if (cfg->changed[NETWORK] || !cfg->changed[FWX_SETTINGS])
+        failed |= system("/etc/init.d/network reload");
     if (cfg->changed[DHCP] && !access("/etc/init.d/dnsmasq", X_OK))
         failed |= system("/etc/init.d/dnsmasq reload");
     if (cfg->changed[DHCP] && !access("/etc/init.d/odhcpd", X_OK))

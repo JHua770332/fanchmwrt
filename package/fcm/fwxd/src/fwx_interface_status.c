@@ -75,6 +75,7 @@ static void sample_interfaces(struct uloop_timeout *timer)
     }
     json_object_put(samples);
     samples = next;
+    collect_interface_traffic_rate(samples);
     sampled_at = now;
     uloop_timeout_set(timer, SAMPLE_INTERVAL_MS);
 }
@@ -200,6 +201,10 @@ static json *status_row(section *s, json *state, const struct ifaddrs *devices)
     json *row = json_object_new_object();
     const char *proto = strval(state, "proto");
     put_text(row, "name", s->e.name);
+    json_object_object_add(row, "cellular", json_object_new_boolean(cellular_interface(s)));
+    json_object_object_add(row, "managed", json_object_new_boolean(*opt(s, "modem_config") != 0));
+    put_text(row, "metric", opt(s, "metric"));
+    put_text(row, "device", device_of(s));
     put_text(row, "proto", *proto ? proto : opt(s, "proto"));
     put_text(row, "state", interface_state_name(state));
     put_text(row, "l3_device", strval(state, "l3_device"));
@@ -229,6 +234,7 @@ static const char *read_status(struct interface_config *cfg, const char *name, j
         return "load_failed";
     }
     *result = json_object_new_object();
+    append_default_devices(*result);
     json *rows = array_field(*result, "list");
     struct ifaddrs *devices = NULL;
     if (getifaddrs(&devices))

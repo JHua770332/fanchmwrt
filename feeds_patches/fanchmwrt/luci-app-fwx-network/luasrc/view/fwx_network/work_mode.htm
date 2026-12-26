@@ -1,0 +1,143 @@
+<%+header%>
+<%+fwx_network/network_feedback%>
+<link rel="stylesheet" href="<%=resource%>/css/list_page.css?v=3">
+<style>
+#ni-work { --accent:var(--fwx-tint-text,var(--primary-color-high,#287be0)); font-size:14px; line-height:1.6 }
+#ni-work * { box-sizing:border-box }
+#ni-work .wm-panel { border-radius:14px; padding:18px }
+#ni-work .wm-options { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px }
+#ni-work .wm-choice { display:flex; flex-direction:column; gap:9px; padding:16px; border-radius:12px;
+    cursor:pointer; border:1px solid var(--fwx-list-border); font-size:14px; color:inherit; margin:0 }
+#ni-work .wm-choice:has(:checked) { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 7%,transparent) }
+#ni-work .wm-choice:has(:checked) strong { color:var(--accent) }
+#ni-work strong { display:block; font-weight:600 }
+#ni-work .wm-choice strong { display:flex; align-items:center; font-size:16px; gap:9px }
+#ni-work .wm-choice input { position:static; appearance:auto; opacity:1; margin:0; width:16px; height:16px; accent-color:var(--accent) }
+#ni-work .wm-choice small { display:block; color:var(--fwx-list-text-secondary); font-size:13px; line-height:1.65 }
+#ni-work .wm-choice em { margin-top:auto; color:var(--accent); font-style:normal; font-size:12px }
+#ni-work .wm-bottom { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-top:18px }
+#ni-work #ni-note { flex:1 1 260px; font-size:13px }
+#ni-work #ni-tip { min-height:21px; font-size:13px }
+#ni-work [hidden] { display:none!important }
+#ni-work .fwx-list-toolbar { flex-wrap:wrap }
+#ni-work .wm-panel { background:var(--fwx-list-surface); border:1px solid var(--fwx-list-border) }
+@media(max-width:950px) {
+    #ni-work .wm-options { grid-template-columns:1fr }
+    #ni-work .wm-choice { padding:12px; gap:5px }
+    #ni-work .wm-panel { padding:12px }
+}
+[data-fwx-style] #ni-work {
+    --fwx-list-surface:var(--fwx-glass-card);
+    --fwx-list-border:var(--fwx-glass-edge);
+    --fwx-list-dialog:var(--fwx-glass-menu);
+}
+</style>
+<section class="fwx-list-page fwx-list-responsive" id="ni-work">
+    <div class="fwx-list-toolbar">
+        <div class="fwx-list-heading">
+            <h2 class="fwx-list-title">工作模式</h2>
+            <div class="fwx-list-description">选择路由器的上网方式，查看实际出口和流量来源。</div>
+        </div>
+        <button class="cbi-button" id="ni-refresh">刷新状态</button>
+    </div>
+    <%+fwx_network/uplinks%>
+    <div class="fwx-list-card wm-panel">
+        <div class="wm-options" role="radiogroup" aria-label="工作模式">
+            <label class="wm-choice">
+                <strong><input type="radio" name="profile" value="gateway" disabled>网关模式</strong>
+                <small>按接口原有优先级上网。适合有线宽带，保留现有拨号与局域网设置。</small>
+                <em hidden>当前模式</em>
+            </label>
+            <label class="wm-choice">
+                <strong><input type="radio" name="profile" value="cpe" disabled>5G CPE</strong>
+                <small>蜂窝上网优先，有线 WAN 备用。由 QModem 管理 SIM 卡、APN 和拨号。</small>
+                <em hidden>当前模式</em>
+            </label>
+            <label class="wm-choice">
+                <strong><input type="radio" name="profile" value="bypass" disabled>旁路模式</strong>
+                <small>由上级路由器负责网关和 IPv6。本机无法完整统计二层直连终端的下行流量。</small>
+                <em hidden>当前模式</em>
+            </label>
+        </div>
+        <div class="wm-bottom">
+            <div id="ni-note"></div>
+            <button id="ni-save" class="cbi-button cbi-button-add" disabled>保存并应用</button>
+        </div>
+    </div>
+    <nav class="ni-links" aria-label="网络快捷设置">
+        <a href="<%=url("admin/modem/qmodem/dial_overview")%>">蜂窝拨号 ↗</a>
+        <a href="<%=url("admin/modem/simslot")%>">卡槽 / SIM ↗</a>
+        <a href="<%=url("admin/fwx_network/ipv6")%>">IPv6 设置 ↗</a>
+        <a href="<%=url("admin/fwx_network/interfaces")%>">接口管理 ↗</a>
+    </nav>
+    <div role="status" id="ni-tip"></div>
+</section>
+<script>
+(function () {
+    'use strict';
+    <%+fwx_network/network_helpers%>
+    <%+fwx_network/uplink_status%>
+    const errors = {
+        load_failed:'读取失败，请刷新重试。', save_failed:'保存失败，请检查配置后重试。',
+        reload_failed:'已保存，但网络服务重载失败，请刷新并检查实际出口。',
+        restore_failed:'恢复旧配置失败，请检查网络及工作模式。',
+        metric_conflict:'蜂窝接口的路由跃点数过高，请先在拨号设置中调低至 60000 以下。'
+    };
+    const choices = Array.from(by_id('work').querySelectorAll('input[name="profile"]'));
+    const tip = by_id('tip');
+    let current, busy = false, polling = false;
+    const selected = () => (choices.find(input => input.checked) || {}).value;
+    const profile = data => data.work_mode === 1 ? 'bypass' : data.cpe ? 'cpe' : 'gateway';
+    function sync() {
+        for (const input of choices) {
+            input.disabled = busy || !current;
+            input.closest('label').querySelector('em').hidden = current !== input.value;
+        }
+        by_id('refresh').disabled = busy;
+        by_id('save').disabled = busy || !current || selected() === current;
+        by_id('note').textContent = selected() === 'cpe' ?
+            '有线 WAN 及关联 WAN6 的跃点数设为 60000。蜂窝默认路由撤销后才会切至备用线路。请先启用蜂窝拨号。' :
+            selected() === 'bypass' ? '进入旁路后，IPv6 快捷配置将停用，请在主路由设置 IPv6。' :
+            current === 'cpe' ? '将恢复启用 5G CPE 前的有线优先级。' : '不改变接口的路由优先级。';
+    }
+    async function poll() {
+        if (polling || document.hidden) return;
+        polling = true;
+        try { render_uplinks(await rpc('get_interface_status')); }
+        catch (_) { for (const key of ['out4-label','out6-label']) by_id(key).textContent = '状态更新失败'; }
+        finally { polling = false; }
+    }
+    async function update(write) {
+        if (busy) return;
+        const wanted = selected();
+        if (write && (!wanted || wanted === current)) return;
+        if (write && (wanted === 'cpe' || current === 'cpe') &&
+            !window.confirm('有线 WAN 路由优先级将改变，重载网络时连接可能短暂中断。继续应用？')) return;
+        busy = true;
+        sync();
+        tip.textContent = write ? '正在应用…' : '正在读取…';
+        try {
+            if (write) await rpc('set_work_mode', {work_mode:wanted === 'bypass' ? 1 : 0, cpe:wanted === 'cpe'}, true);
+            const data = await rpc('get_work_mode');
+            if (!data || ![0,1].includes(data.work_mode)) throw Error(errors.load_failed);
+            current = profile(data);
+            for (const input of choices) input.checked = input.value === current;
+            tip.textContent = !write ? '' : current === wanted ? '已保存。实际出口将在路由更新后显示。' : '读取到的模式与选择不一致，请重试。';
+            poll();
+        } catch (e) {
+            tip.textContent = e.message;
+            if (write) current = null;
+        } finally {
+            busy = false;
+            sync();
+        }
+    }
+    for (const input of choices) input.onchange = sync;
+    by_id('refresh').onclick = () => update(false);
+    by_id('save').onclick = () => update(true);
+    document.addEventListener('visibilitychange', poll);
+    setInterval(poll, 5000);
+    update(false);
+})();
+</script>
+<%+footer%>

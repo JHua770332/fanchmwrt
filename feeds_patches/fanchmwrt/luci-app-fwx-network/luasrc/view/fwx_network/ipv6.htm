@@ -1,0 +1,368 @@
+<%+header%>
+<%+fwx_network/network_feedback%>
+<link rel="stylesheet" href="<%=resource%>/css/list_page.css?v=3">
+<style>
+#ni-ipv6 {
+    --v6-accent:var(--fwx-tint-text,var(--primary-color-high,#287be0));
+    --v6-muted:var(--fwx-list-text-secondary);
+    --fwx-list-modal-width:460px;
+    font-size:13px;
+}
+#ni-ipv6 .fwx-list-heading { flex:1 1 280px }
+#ni-ipv6 .v6-panel {
+    padding:16px; margin-bottom:12px; min-width:0;
+    background:var(--fwx-list-surface); border:1px solid var(--fwx-list-border);
+}
+#ni-ipv6 .v6-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px }
+#ni-ipv6 .v6-title { margin:0; font-size:15px; line-height:1.5; font-weight:600; color:inherit }
+#ni-ipv6 .v6-current { display:flex; gap:8px; align-items:center; color:var(--v6-muted) }
+#ni-ipv6 .v6-status { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px; margin-top:12px }
+#ni-ipv6 .v6-side { min-width:0; border-top:1px solid var(--fwx-list-border); padding-top:12px }
+#ni-ipv6 .v6-side h4 { margin:0 0 10px; font-weight:600; font-size:13px; color:inherit }
+#ni-ipv6 .v6-side dl {
+    display:grid; grid-template-columns:fit-content(42%) minmax(0,1fr);
+    gap:9px 14px; margin:0; font-size:13px; line-height:1.5;
+}
+#ni-ipv6 .v6-side dt, #ni-ipv6 .v6-side dd { margin:0; padding:0; overflow-wrap:anywhere; min-width:0 }
+#ni-ipv6 .v6-side dt { color:var(--v6-muted); font-weight:400 }
+#ni-ipv6 .v6-side dd { text-align:right; white-space:pre-line; font-variant-numeric:tabular-nums }
+#ni-ipv6 .v6-side .v6-empty { color:var(--v6-muted) }
+#ni-ipv6 .v6-options { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:12px 0 16px }
+#ni-ipv6 .v6-option {
+    display:flex; align-items:flex-start; gap:10px; min-width:0; padding:14px; margin:0;
+    border:1px solid var(--fwx-list-border); border-radius:8px; cursor:pointer; color:inherit;
+}
+#ni-ipv6 .v6-option:hover, #ni-ipv6 .v6-option:focus-within { border-color:var(--fwx-list-border-strong) }
+#ni-ipv6 .v6-option.selected {
+    border-color:var(--v6-accent); background:var(--fwx-list-surface-soft);
+    background:color-mix(in srgb,var(--v6-accent) 6%,var(--fwx-list-surface));
+}
+#ni-ipv6 .v6-option input {
+    position:static; opacity:1; appearance:auto; flex:0 0 16px; width:16px; height:16px;
+    margin:2px 0 0; accent-color:var(--v6-accent); cursor:pointer;
+}
+#ni-ipv6 .v6-option strong { font-size:14px; line-height:20px; font-weight:600 }
+#ni-ipv6 .selected strong { color:var(--v6-accent) }
+#ni-ipv6 .v6-option small { display:block; font-size:12px; line-height:1.6; color:var(--v6-muted); margin-top:4px }
+#ni-ipv6 .v6-footer { display:flex; justify-content:flex-end; border-top:1px solid var(--fwx-list-border); padding-top:14px }
+#ni-ipv6 #ni-loading, #ni-ipv6 #ni-reason { color:var(--v6-muted) }
+#ni-ipv6 #ni-loading:not(:empty) { margin:12px 0; text-align:center }
+#ni-ipv6 #ni-loading:not(:empty)::before {
+    content:""; display:inline-block; width:12px; height:12px; margin-right:8px; vertical-align:-2px;
+    border:2px solid var(--fwx-list-border); border-top-color:var(--v6-accent);
+    border-radius:50%; animation:v6-spin .8s linear infinite;
+}
+@keyframes v6-spin { to { transform:rotate(360deg) } }
+#ni-ipv6 #ni-content { line-height:1.6; font-size:14px; overflow-wrap:anywhere }
+#ni-ipv6 #ni-content p { margin:8px 0; color:inherit }
+#ni-ipv6 #ni-content strong { color:var(--v6-accent); font-weight:600 }
+#ni-ipv6 .fwx-list-modal-close { min-width:40px; min-height:40px }
+@media (max-width:767.98px) {
+    #ni-ipv6 .fwx-list-heading { flex:auto }
+    #ni-ipv6 .v6-panel { padding:14px; border-radius:14px; background:var(--page-card,var(--fwx-list-surface)) }
+    #ni-ipv6 .v6-status, #ni-ipv6 .v6-options { grid-template-columns:minmax(0,1fr); gap:10px }
+    #ni-ipv6 .v6-side dl { font-size:14px; gap:8px 12px }
+    #ni-ipv6 .v6-option { padding:12px }
+    #ni-ipv6 .v6-option small { font-size:13px }
+}
+#ni-ipv6 [hidden] { display:none!important }
+#ni-ipv6 * { box-sizing:border-box }
+#ni-ipv6 .v6-panel, #ni-ipv6 .fwx-list-toolbar { border-radius:12px }
+#ni-ipv6 .v6-head select { max-width:100%; min-width:0; width:auto; margin:0; height:36px }
+#ni-ipv6 .v6-head a { color:var(--v6-accent) }
+#ni-ipv6 #ni-path { font-size:15px; font-weight:600; margin:12px 0 4px; overflow-wrap:anywhere }
+#ni-ipv6 #ni-advice { line-height:1.65; color:var(--v6-muted); overflow-wrap:anywhere }
+#ni-ipv6 .v6-options.mobile { grid-template-columns:repeat(2,minmax(0,1fr)) }
+#ni-ipv6 .fwx-list-toolbar { flex-wrap:wrap }
+@media(max-width:767.98px) {
+    #ni-ipv6 .v6-options.mobile { grid-template-columns:1fr }
+    #ni-ipv6 .v6-head select { flex:1 1 160px }
+}
+[data-fwx-style] #ni-ipv6 {
+    --fwx-list-surface:var(--fwx-glass-card);
+    --fwx-list-border:var(--fwx-glass-edge);
+    --fwx-list-dialog:var(--fwx-glass-menu);
+}
+</style>
+<section id="ni-ipv6" class="fwx-list-page fwx-list-responsive">
+    <div class="fwx-list-toolbar">
+        <div class="fwx-list-heading">
+            <h2 class="fwx-list-title"><%:IPv6 settings%></h2>
+            <div class="fwx-list-description">选择要配置的上游，查看 IPv6 地址、前缀委派和局域网分配情况。</div>
+        </div>
+        <div class="fwx-list-actions">
+            <button type="button" class="cbi-button" data-action="refresh" id="ni-refresh"><%:Refresh%></button>
+        </div>
+    </div>
+    <div class="fwx-list-card v6-panel">
+        <div class="v6-head">
+            <label for="ni-source" class="v6-title">配置上游</label>
+            <select id="ni-source" class="fwx-list-input" disabled><option value="wan">默认 WAN</option></select>
+            <a href="<%=url("admin/modem/qmodem/dial_overview")%>">蜂窝拨号设置 ↗</a>
+        </div>
+        <div id="ni-path"></div>
+        <div id="ni-advice"></div>
+    </div>
+    <div id="ni-loading" role="status" aria-live="polite"></div>
+    <div class="fwx-list-card v6-panel" id="ni-reason" hidden></div>
+    <div class="fwx-list-card v6-panel" id="ni-overview" hidden>
+        <div class="v6-head">
+            <h3 class="v6-title"><%:IPv6 status%></h3>
+            <div class="v6-current"><%:Current mode%><span class="fwx-list-status" id="ni-current"></span></div>
+        </div>
+        <div class="v6-status">
+            <div class="v6-side">
+                <h4 id="ni-wan-name">WAN</h4>
+                <dl>
+                    <dt><%:IPv6 address%></dt><dd id="ni-wan-addresses"></dd>
+                    <dt><%:IPv6-PD prefix%></dt><dd id="ni-wan-prefixes"></dd>
+                    <dt><%:Default gateway%></dt><dd id="ni-wan-gateways"></dd>
+                    <dt><%:IPv6 DNS servers%></dt><dd id="ni-wan-dns"></dd>
+                    <dt><%:RA service%></dt><dd id="ni-wan-ra"></dd>
+                    <dt><%:DHCPv6 service%></dt><dd id="ni-wan-dhcpv6"></dd>
+                </dl>
+            </div>
+            <div class="v6-side">
+                <h4>LAN</h4>
+                <dl>
+                    <dt><%:IPv6 address%></dt><dd id="ni-lan-addresses"></dd>
+                    <dt><%:Assigned IPv6 prefix%></dt><dd id="ni-lan-prefixes"></dd>
+                    <dt><%:RA service%></dt><dd id="ni-lan-ra"></dd>
+                    <dt><%:DHCPv6 service%></dt><dd id="ni-lan-dhcpv6"></dd>
+                </dl>
+            </div>
+        </div>
+    </div>
+    <div class="fwx-list-card v6-panel" id="ni-settings" hidden>
+        <h3 class="v6-title" id="ni-mode-title"><%:IPv6 mode%></h3>
+        <div class="v6-options" role="radiogroup" aria-labelledby="ni-mode-title">
+            <label class="v6-option">
+                <input type="radio" name="ipv6-mode" value="0">
+                <span><strong><%:Disable IPv6%></strong>
+                    <small>停止当前上游的 IPv6 客户端，并停止 LAN 分配 IPv6 地址。</small></span>
+            </label>
+            <label class="v6-option">
+                <input type="radio" name="ipv6-mode" value="1">
+                <span><strong><%:Router mode%></strong>
+                    <small><%:Request an IPv6 prefix from the upstream router and assign addresses to LAN clients.%></small></span>
+            </label>
+            <label class="v6-option">
+                <input type="radio" name="ipv6-mode" value="2">
+                <span><strong><%:Relay mode%></strong>
+                    <small><%:Relay IPv6 services to LAN when the upstream router does not delegate a prefix.%></small></span>
+            </label>
+        </div>
+        <div class="v6-footer">
+            <div class="fwx-list-actions">
+                <button type="button" id="ni-save" data-action="save" class="cbi-button cbi-button-add" disabled><%:Save%></button>
+            </div>
+        </div>
+    </div>
+    <dialog id="ni-dialog" class="fwx-list-modal-panel" aria-labelledby="ni-title" aria-describedby="ni-content">
+        <div class="fwx-list-modal-head">
+            <h3 id="ni-title" class="fwx-list-modal-title"><%:Confirm IPv6 changes%></h3>
+            <button type="button" id="ni-close" class="fwx-list-modal-close" aria-label="<%:Close%>">&times;</button>
+        </div>
+        <div id="ni-content"></div>
+        <div class="fwx-list-modal-actions">
+            <button type="button" id="ni-cancel" class="cbi-button" data-action="cancel" autofocus><%:Cancel%></button>
+            <button type="button" id="ni-confirm" class="cbi-button cbi-button-add"><%:Continue%></button>
+        </div>
+    </dialog>
+</section>
+<script>
+(function () {
+    'use strict';
+    <%+fwx_network/network_helpers%>
+    const errors = {
+        upstream_changed:'蜂窝 IPv6 接口已变化，已重新读取上游列表，请重新选择。',
+        modem_managed:'此接口的中继或前缀扩展由 QModem 管理，请在蜂窝拨号设置的高级选项中调整。',
+        load_failed:'<%:Load failed%>',
+        bad_request:'<%:Invalid settings%>',
+        save_failed:'<%:Save failed%>',
+        restore_failed:'<%:Saving failed. Check the network and DHCP configuration before retrying.%>',
+        reload_failed:'<%:Settings saved, but a service failed to reload. Check the router before retrying.%>',
+        bypass:'<%:IPv6 settings are unavailable in bypass mode. Configure IPv6 on the main router.%>',
+        no_wan:'<%:Default WAN (wan) not found. Create it in Interface Management first.%>',
+        no_lan:'<%:Default LAN (lan) not found. Create it in Interface Management first.%>',
+        work_mode_unknown:'<%:Unable to determine the working mode. Check the network settings.%>',
+        wan_6_conflict:'<%:A configured wan_6 interface conflicts with automatic PPPoE IPv6. Check it in advanced mode.%>',
+        wan6_conflict:'<%:The wan6 interface cannot be linked to the default WAN. Check it in advanced mode.%>',
+        duplicate_service:'<%:Multiple DHCP sections refer to the same interface. Check them in advanced mode.%>',
+        unsupported_wan:'<%:Configure IPv6 for this WAN protocol in advanced mode.%>',
+        no_device:'<%:Select a network device for WAN first.%>',
+        no_odhcpd:'<%:IPv6 services require odhcpd. Install it in advanced mode.%>'
+    };
+    const modes = ['<%:Disabled%>', '<%:Router mode%>', '<%:Relay mode%>', '<%:Custom%>'];
+    const services = {disabled:modes[0], server:'<%:Server%>', relay:'<%:Relay%>', hybrid:'<%:Hybrid%>'};
+    const radios = Array.from(by_id('settings').querySelectorAll('input[type="radio"]'));
+    let current = null, busy = false, timer;
+    const source = by_id('source');
+    function render_source(data) {
+        const mobile = data.upstream !== 'wan';
+        const clients = list(data.mobile_clients);
+        source.replaceChildren(new Option('默认 WAN', 'wan'));
+        for (const name of clients) source.add(new Option('蜂窝 · ' + name, name));
+        source.value = data.upstream;
+        if (!source.value) throw Error(errors.upstream_changed);
+        by_id('wan-name').textContent = mobile ? '蜂窝 · ' + data.upstream : 'WAN';
+        radios[2].closest('label').hidden = mobile;
+        radios[2].closest('.v6-options').classList.toggle('mobile', mobile);
+        const wan = data.wan;
+        by_id('path').textContent = 'IPv6 默认出口 · ' + (data.default6 || '暂无') +
+            '　当前上游网卡 · ' + (wan.device || '未连接');
+        const tips = [];
+        if (!clients.length)
+            tips.push('尚未发现 QModem 的 DHCPv6 接口。仅有 IPv4 拨号时，这里不会自动切换双栈。');
+        if (mobile)
+            tips.push('此处只调整路由器的 DHCPv6 客户端和 LAN 分配。蜂窝中继请在拨号设置中配置 RA Master。');
+        if (data.configurable && data.mode !== 0 && data.mode !== 2) {
+            const global = list(wan.addresses).some(ip => /^[23][0-9a-f]{3}:/i.test(ip));
+            if (list(wan.prefixes).length) tips.push('上游已下发前缀，可使用路由模式分配给局域网。');
+            else if (global) tips.push('上游已有公网地址，尚未获得委派前缀。请确认运营商是否提供 IPv6-PD。');
+            else tips.push('尚未检测到公网 IPv6 地址或委派前缀。');
+        }
+        by_id('advice').textContent = tips.join(' ');
+    }
+
+    function sync_buttons() {
+        const selected = radios.find(input => input.checked);
+        by_id('refresh').disabled = source.disabled = busy;
+        by_id('save').disabled = busy || by_id('settings').hidden || !selected || Number(selected.value) === current;
+        for (const input of radios) {
+            input.disabled = busy;
+            input.parentElement.classList.toggle('selected', input.checked);
+        }
+    }
+
+    function loading(text) {
+        by_id('loading').textContent = text;
+    }
+
+    function render_values(side, key, values, mode) {
+        const target = by_id(side + '-' + key);
+        const lines = list(values).filter(v => typeof v === 'string' && v);
+        const empty = key === 'prefixes' && mode === 2 ? '<%:Not applicable%>' :
+            (mode === 1 && key === 'prefixes' ? '<%:Not obtained%>' : '—');
+        target.textContent = lines.map(v => /^f[cd][0-9a-f]{2}:/i.test(v) ? v + ' (ULA)' : v).join('\n') || empty;
+        target.classList.toggle('v6-empty', !lines.length);
+    }
+
+    function render(data, keepSelection) {
+        if (!data || !Number.isInteger(data.mode) || !modes[data.mode] || !data.wan || !data.lan)
+            throw Error(errors.load_failed);
+        render_source(data);
+        current = data.mode;
+        const reason = by_id('reason');
+        reason.hidden = !!data.configurable;
+        reason.textContent = reason.hidden ? '' : (errors[data.reason] || errors.load_failed);
+        by_id('settings').hidden = !data.configurable;
+        by_id('overview').hidden = false;
+        by_id('current').textContent = modes[current];
+        by_id('current').classList.toggle('is-enabled', current === 1 || current === 2);
+        for (const side of ['wan','lan']) {
+            const keys = side === 'wan' ? ['addresses','prefixes','gateways','dns'] : ['addresses','prefixes'];
+            for (const key of keys)
+                render_values(side, key, data[side][key], current);
+            for (const key of ['ra','dhcpv6'])
+                by_id(side + '-' + key).textContent = services[data[side][key]] || '<%:Unknown%>';
+        }
+        if (!keepSelection)
+            for (const input of radios) input.checked = Number(input.value) === current;
+    }
+
+    async function refresh(retries = 0, automatic = false) {
+        if (busy) return;
+        clearTimeout(timer);
+        busy = true;
+        sync_buttons();
+        if (!automatic) loading('<%:Loading...%>');
+        try {
+            const data = await rpc('get_ipv6_config', {upstream:source.value || 'wan'});
+            render(data, automatic);
+            if (retries && data.configurable)
+                timer = setTimeout(() => refresh(retries - 1, true), 4000);
+        } catch (e) {
+            if (e.code === 'upstream_changed') {
+                source.value = 'wan';
+                timer = setTimeout(() => refresh(), 0);
+            }
+            if (!automatic || e.code === 'upstream_changed') {
+                by_id('path').textContent = '';
+                by_id('advice').textContent = '';
+                by_id('settings').hidden = by_id('overview').hidden = by_id('reason').hidden = true;
+            }
+            show_error(e.message);
+        } finally {
+            loading('');
+            busy = false;
+            sync_buttons();
+        }
+    }
+
+    function confirm_change(impact) {
+        content.replaceChildren();
+        const warnings = {
+            shared:'<%:These interfaces share the WAN prefix and may lose public IPv6 connectivity.%>',
+            masters:'<%:WAN will take over as relay master. These interfaces will lose their master role and may become downstream interfaces.%>',
+            clients:'<%:These interfaces may change their IPv6 relay upstream or lose relay service.%>'
+        };
+        for (const key of Object.keys(warnings)) {
+            const names = list(impact[key]);
+            if (names.length)
+                content.append(el('p','',warnings[key]), el('strong','',names.join(', ')));
+        }
+        return new Promise(resolve => {
+            dialog.onclose = () => resolve(dialog.returnValue === 'confirm');
+            dialog.returnValue = '';
+            dialog.showModal();
+        });
+    }
+
+    async function save() {
+        if (busy || by_id('save').disabled) return;
+        clearTimeout(timer);
+        busy = true;
+        sync_buttons();
+        const body = {mode:Number(radios.find(input => input.checked).value), upstream:source.value};
+        let warning = '';
+        try {
+            if ((body.upstream !== 'wan' || source.options.length > 1) &&
+                !window.confirm('将修改 ' + body.upstream + ' 和共享 LAN 的 IPv6 分配，可能影响其他线路的终端。继续应用？')) return;
+            for (;;) {
+                loading('<%:Applying IPv6 settings...%>');
+                try {
+                    await rpc('set_ipv6_config', body, true);
+                    break;
+                } catch (e) {
+                    if (e.code !== 'confirm_required' || !e.data || !e.data.impact) throw e;
+                    loading('');
+                    if (!await confirm_change(e.data.impact)) return;
+                    body.confirm = e.data.impact;
+                }
+            }
+        } catch (e) {
+            if (e.code !== 'reload_failed') {
+                show_error(e.message);
+                return;
+            }
+            warning = e.message;
+        } finally {
+            loading('');
+            busy = false;
+            sync_buttons();
+        }
+        show_save_result(warning);
+        await refresh(warning ? 0 : 3);
+    }
+
+    by_id('close').onclick = by_id('cancel').onclick = () => dialog.close('cancel');
+    by_id('confirm').onclick = () => dialog.close('confirm');
+    source.onchange = by_id('refresh').onclick = () => refresh();
+    by_id('save').onclick = save;
+    for (const input of radios) input.onchange = () => { clearTimeout(timer); sync_buttons(); };
+    window.addEventListener('pagehide', () => clearTimeout(timer), {once:true});
+    refresh();
+})();
+</script>
+<%+footer%>

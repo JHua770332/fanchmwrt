@@ -1147,63 +1147,6 @@ struct json_object *fwx_api_set_wan_info(struct json_object *req_obj) {
 }
 
 
-struct json_object *fwx_api_get_work_mode(struct json_object *req_obj)
-{
-    LOG_DEBUG("fwx_api_get_work_mode called\n");
-    struct uci_context *ctx = uci_alloc_context();
-    if (!ctx) {
-        LOG_ERROR("fwx_api_get_work_mode: alloc ctx failed\n");
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
-    int work_mode = fwx_uci_get_int_value(ctx, "fwx.network.work_mode");
-    if (work_mode != 0 && work_mode != 1) {
-        work_mode = 0;
-    }
-    struct json_object *data_obj = json_object_new_object();
-    if (!data_obj) {
-        uci_free_context(ctx);
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
-    json_object_object_add(data_obj, "work_mode", json_object_new_int(work_mode));
-    uci_free_context(ctx);
-    return fwx_gen_api_response_data(API_CODE_SUCCESS, data_obj);
-}
-
-
-struct json_object *fwx_api_set_work_mode(struct json_object *req_obj)
-{
-    LOG_DEBUG("fwx_api_set_work_mode called\n");
-    if (!req_obj) {
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
-    struct json_object *wm_obj = json_object_object_get(req_obj, "work_mode");
-    if (!wm_obj) {
-        LOG_ERROR("fwx_api_set_work_mode: missing work_mode\n");
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
-    int work_mode = json_object_get_int(wm_obj);
-    if (work_mode != 0 && work_mode != 1) {
-        LOG_ERROR("fwx_api_set_work_mode: invalid work_mode %d\n", work_mode);
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
-
-    struct uci_context *ctx = uci_alloc_context();
-    if (!ctx) {
-        LOG_ERROR("fwx_api_set_work_mode: alloc ctx failed\n");
-        return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-    }
-
-    fwx_uci_set_int_value(ctx, "fwx.network.work_mode", work_mode);
-    fwx_uci_commit(ctx, "fwx");
-    uci_free_context(ctx);
-
-	update_fwx_proc_u32_value("work_mode", work_mode);
-
-    LOG_DEBUG("fwx_api_set_work_mode: work_mode=%d\n", work_mode);
-    return fwx_gen_api_response_data(API_CODE_SUCCESS, NULL);
-}
-
-
 static int parse_leasetime_to_minutes(const char *lt)
 {
     if (!lt || lt[0] == '\0') return 0;

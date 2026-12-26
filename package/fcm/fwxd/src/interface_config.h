@@ -6,7 +6,7 @@
 #include <sys/stat.h>
 #include <uci.h>
 
-enum config_index { FIREWALL, DHCP, WIRELESS, LUCI, NETWORK, CONFIG_COUNT };
+enum config_index { FIREWALL, DHCP, WIRELESS, LUCI, FWX_SETTINGS, NETWORK, CONFIG_COUNT };
 
 struct interface_config {
     struct uci_context *ctx;
@@ -15,6 +15,7 @@ struct interface_config {
     bool changed[CONFIG_COUNT];
 };
 
+int load_work_config(struct interface_config *cfg);
 int load_network_config(struct interface_config *cfg);
 int load_interface_config(struct interface_config *cfg, bool deleting);
 const char *apply_interface_config(struct interface_config *cfg);

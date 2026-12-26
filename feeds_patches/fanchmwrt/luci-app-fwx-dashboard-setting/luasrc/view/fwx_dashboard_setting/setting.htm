@@ -1,0 +1,65 @@
+<%+header%>
+<link rel="stylesheet" href="<%=resource%>/css/common.css">
+<style>
+#monitor-device { min-width:0; max-width:100% }
+@media(max-width:520px) {
+    #dashboard-source .form-row { flex-wrap:wrap }
+    #dashboard-source .form-label { text-align:left; min-width:0; width:100% }
+    #monitor-device { width:100% }
+}
+</style>
+<div class="fwx-form-card" id="dashboard-source">
+    <div class="form-title"><%:Dashboard Setting%></div>
+    <div class="form-desc">自动模式跟随默认路由，优先 IPv4，其次 IPv6。固定网卡暂时消失时，先跟随默认出口，网卡恢复后自动切回。</div>
+    <div class="form-row">
+        <label class="form-label" for="monitor-device"><%:Traffic Statistics Interface%></label>
+        <select id="monitor-device" disabled></select>
+    </div>
+    <div class="form-row" style="justify-content:flex-end;gap:8px">
+        <button class="btn btn-secondary" id="setting-refresh"><%:Refresh%></button>
+        <button class="btn" id="setting-save" disabled><%:Save%></button>
+    </div>
+    <div class="status-tip" id="setting-tip" role="status"></div>
+</div>
+<script>
+(function () {
+    const select = document.getElementById('monitor-device');
+    const tip = document.getElementById('setting-tip');
+    const save = document.getElementById('setting-save');
+    const refresh = document.getElementById('setting-refresh');
+    const base = '<%=url("admin/fwx")%>/';
+    const token = <%=require("luci.jsonc").stringify(luci.dispatcher.context.authtoken or "")%>;
+    async function call(api, body) {
+        const response = await fetch(base + api, body ? {method:'POST', body} : {cache:'no-store'});
+        const result = await response.json();
+        if (!response.ok || !result || ![0,2000].includes(result.code)) throw Error();
+        return result.data;
+    }
+    async function update(write) {
+        refresh.disabled = save.disabled = select.disabled = true;
+        tip.textContent = write ? '保存中…' : '读取中…';
+        try {
+            const wanted = select.value;
+            if (write) await call('set_dashboard_param', new URLSearchParams({token, monitor_device:wanted}));
+            const [devices, data] = await Promise.all([call('get_device_list'), call('get_dashboard_param')]);
+            const name = data.monitor_device || 'auto';
+            if (write && wanted !== name) throw Error();
+            select.replaceChildren(new Option('自动跟随出口（推荐）','auto'));
+            const names = Array.isArray(devices.device_list) ? devices.device_list : [];
+            for (const dev of names) select.add(new Option(dev, dev));
+            if (name !== 'auto' && !names.includes(name)) select.add(new Option(name + '（暂不可用）',name));
+            select.value = name;
+            tip.textContent = write ? '已保存，下个采样周期生效。' : '当前监控网卡 · ' + (data.monitor || '等待默认路由');
+            select.disabled = save.disabled = false;
+        } catch (_) {
+            tip.textContent = write ? '未能核实保存结果，请刷新确认。' : '读取失败，请重试。';
+        } finally {
+            refresh.disabled = false;
+        }
+    }
+    refresh.onclick = () => update(false);
+    save.onclick = () => update(true);
+    update(false);
+})();
+</script>
+<%+footer%>

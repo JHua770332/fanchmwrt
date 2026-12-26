@@ -75,11 +75,7 @@ return baseclass.extend({
 		this.renderBreadcrumb(tree);
 		this.setup_mobile_menu();
 		this.setup_content_scrollbar();
-		const section = this.serviceView ? 'fwx_services' : L.env.dispatchpath[1];
-		const category = section
-			? (this.getMenuCategory(section) === 'menu-item-basic' ? 'basic' : 'advanced')
-			: localStorage.getItem('luci-menu-category') || 'basic';
-		this.switchCategory(category);
+		this.switchCategory(this.activeCategory());
 
 		let node = tree;
 		let url = '';
@@ -212,8 +208,15 @@ return baseclass.extend({
 		return bar;
 	},
 
+	activeCategory() {
+		const section = this.serviceView ? 'fwx_services' : L.env.dispatchpath && L.env.dispatchpath[1];
+		return section
+			? (this.getMenuCategory(section) === 'menu-item-basic' ? 'basic' : 'advanced')
+			: localStorage.getItem('luci-menu-category') || 'basic';
+	},
+
 	renderCategoryNav() {
-		const savedCategory = localStorage.getItem('luci-menu-category') || 'basic';
+		const savedCategory = this.activeCategory();
 		
 		const titleText = (
 			(L && L.env && L.env.hostname) ||
@@ -272,6 +275,9 @@ return baseclass.extend({
 				E('span', { 'class': 'top-user-icon', 'aria-hidden': 'true' })
 			]),
 			E('ul', { 'class': 'top-user-dropdown top-profile-dropdown' }, [
+				E('li', { 'class': 'theme-item' }, [
+					E('a', { 'href': L.url('admin', savedCategory === 'advanced' ? 'system' : 'fwx_advance', 'themes') }, ['主题设置'])
+				]),
 				E('li', { 'class': 'system-item' }, [
 					E('a', { 'href': L.url('admin', 'system', 'reboot') }, [_('Device Reboot')])
 				]),

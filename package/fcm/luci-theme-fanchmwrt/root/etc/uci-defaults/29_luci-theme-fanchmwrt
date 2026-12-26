@@ -1,0 +1,18 @@
+#!/bin/sh
+# 在 30_luci-theme-* 前注册随固件安装的主题，防止首次安装抢占已保存的选择。
+old=$(uci -q get luci.themes.FanchmWrt)
+media=$(uci -q get luci.main.mediaurlbase)
+register() {
+	[ -d "/www/luci-static/$2" ] || return 0
+	uci -q set "luci.themes.$1=/luci-static/$2"
+}
+register FanchmWrt fanchmwrt
+register Material material
+register OpenWrt2020 openwrt2020
+
+# 首次安装仍使用 FanchmWrt。保留配置升级时继续使用已安装的主题。
+if [ -z "$media" ] || [ ! -d "/www$media" ] ||
+	{ [ -z "$old" ] && [ "$media" = /luci-static/bootstrap ]; }; then
+	uci -q set luci.main.mediaurlbase=/luci-static/fanchmwrt
+fi
+uci commit luci

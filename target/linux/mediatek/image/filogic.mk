@@ -3959,6 +3959,7 @@ define Device/zhixin_zx7981pm
 	kmod-usb-serial-option kmod-usb-serial-wwan kmod-usb-serial \
 	kmod-usb-net-qmi-wwan kmod-usb-wdm kmod-usb-net \
 	uqmi wwan jsonfilter \
+	luci-theme-bootstrap luci-theme-material luci-theme-openwrt-2020 \
 	luci-app-qmodem luci-app-qmodem-sms luci-app-qmodem-ttl \
 	qmodem tom_modem ubus-at-daemon sms-tool_q quectel-CM-5G-M \
 	kmod-qmi_wwan_q kmod-qmi_wwan_f kmod-qmi_wwan_s \

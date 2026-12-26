@@ -1,0 +1,321 @@
+<%+header%>
+<% local json = require "luci.jsonc" %>
+<style>
+#fwx-theme {
+  --ink:#172641; --sub:#52647c; --line:rgba(76,105,146,.2); --well:rgba(111,140,171,.11);
+  --surface:#fff; --lift:0 6px 22px rgba(30,53,87,.06); --accent:hsl(var(--tone,219),71%,25%);
+  max-width:980px; margin:0 auto; padding:16px 8px 26px; font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
+  color:var(--ink); text-align:left; letter-spacing:normal; text-transform:none;
+}
+[data-darkmode="true"] #fwx-theme {
+  --ink:#f0f5ff; --sub:#b5c3d9; --line:rgba(195,214,247,.19); --well:rgba(158,177,213,.13);
+  --surface:#232d3a; --lift:0 8px 24px rgba(0,0,0,.13); --accent:hsl(var(--tone,219),86%,80%);
+}
+[data-fwx-style] #fwx-theme { --surface:var(--fwx-glass-card); --lift:var(--fwx-glass-shadow); }
+#fwx-theme *, #fwx-theme { box-sizing:border-box; }
+#fwx-theme [hidden] { display:none!important; }
+#fwx-theme .ft-row { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+#fwx-theme .ft-title { font-size:24px; font-weight:700; }
+#fwx-theme .ft-label { font-weight:600; font-size:15px; }
+#fwx-theme .ft-note { color:var(--sub); font-size:13px; }
+#fwx-theme .ft-panel { padding:20px; border:1px solid var(--line); border-radius:20px; background:var(--surface); box-shadow:var(--lift); margin-top:16px; }
+#fwx-theme button, #fwx-theme select {
+  margin:0; padding:0 16px; height:38px; width:auto; min-width:0; max-width:100%; cursor:pointer;
+  font:inherit; color:inherit; background:var(--well); border:1px solid transparent; border-radius:12px;
+  text-shadow:none; box-shadow:none; text-transform:none; letter-spacing:normal; white-space:nowrap;
+}
+#fwx-theme select { padding:0 8px; border-color:var(--line); appearance:auto; flex:1 1 0; width:0; }
+#fwx-theme option { color:var(--ink); background:var(--surface); }
+#fwx-theme button:focus-visible, #fwx-theme select:focus-visible, #fwx-theme input:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+#fwx-theme button:disabled { opacity:.54; cursor:default; }
+#fwx-theme button:enabled:hover { filter:brightness(1.09); border-color:var(--line); }
+#fwx-theme a, #fwx-theme .ft-link { color:var(--accent); background:transparent; font-weight:500; }
+#fwx-theme .ft-link { padding:0 6px; font-size:13px; }
+#fwx-theme .ft-pick { flex:0 1 365px; min-width:0; flex-wrap:nowrap; }
+#fwx-theme .ft-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.12fr); gap:24px; }
+#fwx-theme .ft-choice { display:flex; min-width:154px; border-radius:14px; padding:4px; background:var(--well); gap:4px; }
+#fwx-theme .ft-choice button { flex:1 0 auto; height:32px; padding:0 10px; background:transparent; color:var(--sub); }
+#fwx-theme .ft-choice [aria-pressed="true"] { background:var(--surface); color:var(--accent); font-weight:600; box-shadow:0 1px 5px rgba(15,36,72,.13); border-color:var(--line); }
+#fwx-theme .ft-controls { display:grid; align-content:start; gap:14px; }
+#fwx-theme .ft-colors { display:grid; grid-template-columns:repeat(7,1fr); gap:10px 4px; justify-items:center; }
+#fwx-theme .ft-swatch {
+  width:34px; height:34px; padding:0; border-radius:50%; background:var(--chip);
+  box-shadow:inset 0 1px 2px rgba(255,255,255,.65),inset 0 -2px 5px rgba(0,0,0,.12),0 2px 5px rgba(32,52,88,.12);
+  border:1px solid rgba(85,99,133,.14);
+}
+#fwx-theme .ft-swatch[aria-pressed="true"] { outline:2px solid var(--accent); outline-offset:2px; }
+#fwx-theme .ft-swatch[aria-pressed="true"]::after { content:"✓"; color:white; font-weight:700; font-size:17px; text-shadow:0 1px 3px #152a4c; }
+#fwx-theme #ft-hue {
+  appearance:none; -webkit-appearance:none; width:100%; min-width:0; height:12px; margin:0 0 6px; padding:0;
+  background:linear-gradient(90deg,#ed4848,#eddf35,#47ce47,#24c8cb,#4747f3,#e04be0,#ed4848);
+  border:0; border-radius:12px; cursor:pointer;
+}
+#fwx-theme #ft-hue::-webkit-slider-thumb { -webkit-appearance:none; width:23px; height:23px; border-radius:50%; background:hsl(var(--tone),72%,51%); border:3px solid white; box-shadow:0 1px 6px #33415599; }
+#fwx-theme #ft-hue::-moz-range-thumb { width:17px; height:17px; border-radius:50%; background:hsl(var(--tone),72%,51%); border:3px solid white; box-shadow:0 1px 6px #33415599; }
+#fwx-theme .ft-preview {
+  --paper:#fff; --sample:#152343; --detail:#53627b; --screen:hsl(var(--tone),46%,91%);
+  position:relative; overflow:hidden; isolation:isolate; display:flex; flex-direction:column; align-items:center;
+  justify-content:center; gap:22px; min-height:305px; padding:26px 18px; background:var(--screen); border-radius:16px;
+}
+#fwx-theme [data-mode="1"] { --paper:#253043; --sample:#fff; --detail:#c6d4ee; --screen:hsl(var(--tone),28%,16%); }
+#fwx-theme [data-style]:not([data-style="classic"]) { --paper:rgba(255,255,255,.68); --screen:linear-gradient(135deg,hsl(var(--tone),90%,94%),hsl(calc(var(--tone) + 34),93%,81%) 65%,hsl(calc(var(--tone) - 40),90%,85%)); }
+#fwx-theme [data-style]:not([data-style="classic"])[data-mode="1"] { --paper:rgba(10,19,40,.58); --screen:linear-gradient(135deg,hsl(var(--tone),60%,14%),hsl(calc(var(--tone) + 34),50%,34%),hsl(calc(var(--tone) - 40),80%,23%)); }
+#fwx-theme .ft-orb {
+  display:none; position:absolute; border-radius:50%; width:65%; aspect-ratio:1; top:-13%; right:-12%; z-index:-1;
+  background:radial-gradient(ellipse at 27% 19%,#ffffffed,transparent 14%),radial-gradient(ellipse at 65% 78%,#ffffff88,transparent 25%),
+    linear-gradient(145deg,hsl(calc(var(--tone) - 43),95%,75%),hsl(var(--tone),89%,56%) 54%,hsl(calc(var(--tone) + 38),98%,72%));
+  box-shadow:inset 3px 4px 9px #ffffffad,inset -6px -8px 14px #ffffff60,0 16px 35px #253b7c24;
+}
+#fwx-theme .ft-orb:nth-child(2) { top:auto; right:auto; bottom:-9%; left:-12%; width:52%; transform:rotate(50deg); }
+#fwx-theme .ft-orb:nth-child(3) { top:12%; left:12%; width:13%; }
+#fwx-theme [data-style="glass"] .ft-orb { display:block; }
+#fwx-theme .ft-demo { background:var(--paper); border:1px solid #ffffff36; color:var(--sample); border-radius:14px; width:100%; max-width:298px; box-shadow:0 12px 30px #09204f1c; }
+#fwx-theme .ft-demo-head { display:flex; gap:5px; align-items:center; padding:13px 16px; background:hsl(var(--tone),64%,28%); border-radius:13px 13px 0 0; color:white; }
+#fwx-theme .ft-demo-head i { width:7px; height:7px; border-radius:50%; background:#ffffffa6; }
+#fwx-theme .ft-demo-head strong { margin-left:auto; font-size:13px; }
+#fwx-theme .ft-sample { padding:24px 18px; display:grid; gap:18px; }
+#fwx-theme #ft-caption { font-size:21px; font-weight:650; line-height:1.35; }
+#fwx-theme #ft-summary { font-size:13px; color:var(--detail); }
+#fwx-theme .ft-pills { display:flex; gap:10px; }
+#fwx-theme .ft-pills span { padding:7px 10px; flex:1; text-align:center; background:#8293b333; border-radius:8px; }
+#fwx-theme .ft-pills span:last-child, #fwx-theme #ft-save { color:white; background:hsl(var(--tone),68%,25%); }
+#fwx-theme [data-style]:not([data-style="classic"]) .ft-demo, #fwx-theme [data-style]:not([data-style="classic"]) .ft-pills span,
+[data-fwx-style] #fwx-theme button:not(.ft-swatch):not(.ft-link) {
+  border-radius:32px; border:1px solid #ffffff52; box-shadow:inset 0 1px 2px #ffffff63,inset 0 -1px 2px #324e7c22,0 4px 12px #16224a19;
+  -webkit-backdrop-filter:blur(16px) saturate(145%); backdrop-filter:blur(16px) saturate(145%);
+}
+#fwx-theme [data-style]:not([data-style="classic"]) .ft-demo { border-radius:26px; overflow:hidden; }
+#fwx-theme [data-style]:not([data-style="classic"]) .ft-demo-head { background:rgba(255,255,255,.12); color:inherit; border-bottom:1px solid #8293b336; }
+#fwx-theme [data-style]:not([data-style="classic"]) .ft-demo-head i { background:currentColor; opacity:.55; }
+#fwx-theme [data-style]:not([data-style="classic"]) .ft-pills span:last-child, [data-fwx-style] #fwx-theme #ft-save { background:linear-gradient(#ffffff19,transparent),hsla(var(--tone),78%,21%,.88); }
+[data-fwx-style] #fwx-theme .ft-choice { border-radius:28px; }
+[data-fwx-style] #fwx-theme .ft-choice button[aria-pressed="false"] { box-shadow:none; border-color:transparent; backdrop-filter:none; -webkit-backdrop-filter:none; }
+#fwx-theme .ft-bottom { margin-top:18px; }
+#fwx-theme #ft-status { font-size:13px; color:var(--sub); flex:1 1 160px; }
+#fwx-theme #ft-status[role="alert"] { color:var(--error-color-high,#b42318); }
+@media (max-width:990px) {
+  #fwx-theme .ft-grid { grid-template-columns:minmax(0,1fr); gap:16px; }
+  #fwx-theme .ft-preview { min-height:215px; padding:16px; }
+  #fwx-theme .ft-sample { padding:15px; gap:10px; }
+  #fwx-theme .ft-orb { max-width:240px; }
+}
+@media (max-width:540px) {
+  #fwx-theme { padding:4px 0 16px; }
+  #fwx-theme .ft-title { font-size:20px; }
+  #fwx-theme .ft-panel { padding:12px; margin-top:12px; }
+  #fwx-theme .ft-choice button, #fwx-theme button { padding:0 10px; font-size:13px; }
+  #fwx-theme .ft-swatch { width:29px; height:29px; }
+  #fwx-theme .ft-pick, #fwx-theme .ft-choice[aria-label="界面风格"] { flex-basis:100%; }
+  #fwx-theme .ft-choice button { padding:0 6px; }
+  #fwx-theme .ft-bottom { justify-content:flex-end; gap:6px; }
+  #fwx-theme #ft-status { flex-basis:100%; }
+  #fwx-theme #ft-reload { padding:0; }
+  #fwx-theme #ft-reset { padding:0; margin-right:auto; }
+}
+</style>
+<section id="fwx-theme" aria-label="主题设置">
+  <div class="ft-row">
+    <div class="ft-title" role="heading" aria-level="2">主题设置</div>
+    <span class="ft-note" id="ft-current"></span>
+  </div>
+  <div class="ft-panel">
+    <div class="ft-row">
+      <label class="ft-label" for="ft-theme">LuCI 主题</label>
+      <div class="ft-row ft-pick">
+        <select id="ft-theme" disabled></select>
+        <button type="button" class="ft-link" id="ft-reload">刷新列表</button>
+      </div>
+    </div>
+    <div class="ft-note">可在<a href="<%=url("admin/system/package-manager")%>">软件包管理</a>中安装其他 luci-theme-* 主题。</div>
+    <div class="ft-note" id="ft-external" hidden>切换后将使用所选主题的导航，蜂窝顶栏和自定义配色仅在 FanchmWrt 中显示。可从「系统 → 主题设置」切回。</div>
+  </div>
+  <div class="ft-panel ft-grid" id="ft-custom" hidden>
+    <div class="ft-preview" id="ft-preview" aria-label="外观预览">
+      <div class="ft-orb"></div><div class="ft-orb"></div><div class="ft-orb"></div>
+      <div class="ft-demo">
+        <div class="ft-demo-head"><i></i><i></i><i></i><strong>FanchmWrt</strong></div>
+        <div class="ft-sample">
+          <div><div id="ft-caption"></div><div id="ft-summary"></div></div>
+          <div class="ft-pills" aria-hidden="true"><span>取消</span><span>应用</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="ft-controls">
+      <div class="ft-row">
+        <span class="ft-label">界面风格</span>
+        <div class="ft-choice" role="group" aria-label="界面风格">
+          <button type="button" data-style-id="classic">经典</button>
+          <button type="button" data-style-id="frost">清透玻璃</button>
+          <button type="button" data-style-id="glass">玻璃气泡</button>
+        </div>
+      </div>
+      <div class="ft-row">
+        <span class="ft-label">显示模式</span>
+        <div class="ft-choice" role="group" aria-label="显示模式">
+          <button type="button" data-mode-id="0">浅色</button>
+          <button type="button" data-mode-id="1">深色</button>
+        </div>
+      </div>
+      <div class="ft-row"><span class="ft-label">主题色</span><span class="ft-note" id="ft-name"></span></div>
+      <div class="ft-colors" id="ft-colors" role="group" aria-label="预设配色"></div>
+      <div class="ft-row"><label class="ft-note" for="ft-hue">自定义色相</label><span class="ft-note" id="ft-degrees"></span></div>
+      <input type="range" min="0" max="359" step="1" id="ft-hue">
+    </div>
+  </div>
+  <div class="ft-row ft-bottom">
+    <span id="ft-status" role="status" aria-live="polite"></span>
+    <button type="button" id="ft-reset" class="ft-link" disabled>恢复默认</button>
+    <button type="button" id="ft-cancel" disabled>撤销预览</button>
+    <button type="button" id="ft-save" disabled>保存并应用</button>
+  </div>
+</section>
+<script>
+(function() {
+  'use strict';
+  const root = document.documentElement;
+  const get = id => document.getElementById('ft-' + id);
+  const panel = document.getElementById('fwx-theme');
+  const select = get('theme'), slider = get('hue'), preview = get('preview');
+  const colors = new Map([
+    ['default','原版'], ['0','朱红'], ['13','珊瑚'], ['26','蜜橙'], ['40','琥珀'], ['55','柠檬'], ['80','青柠'],
+    ['111','新绿'], ['145','翡翠'], ['161','薄荷'], ['176','湖绿'], ['190','冰川'], ['203','晴空'], ['217','海蓝'],
+    ['234','靛青'], ['251','鸢尾'], ['267','薰衣草'], ['285','紫藤'], ['306','兰花'], ['327','莓果'], ['345','玫瑰']
+  ]);
+  const labels = { fanchmwrt:'FanchmWrt', bootstrap:'Bootstrap · 跟随系统',
+    'bootstrap-light':'Bootstrap · 浅色', 'bootstrap-dark':'Bootstrap · 深色',
+    material:'Material', openwrt2020:'OpenWrt 2020' };
+  const defaults = {theme:'fanchmwrt', mode:'1', style:'classic', hue:'default'};
+  const modes = panel.querySelectorAll('[data-mode-id]');
+  const styles = panel.querySelectorAll('[data-style-id]');
+  let saved, draft, busy = false;
+  function note(text, failed) {
+    get('status').setAttribute('role', failed ? 'alert' : 'status');
+    get('status').textContent = text;
+  }
+  function controls() {
+    const ready = !!saved && !busy;
+    const changed = ready && (draft.theme !== saved.theme || (draft.theme === 'fanchmwrt' &&
+      (draft.mode !== saved.mode || draft.style !== saved.style || draft.hue !== saved.hue)));
+    panel.querySelectorAll('select, input, button').forEach(el => { el.disabled = !ready; });
+    get('reload').disabled = busy;
+    get('reset').disabled = !ready || !Array.from(select.options).some(o => o.value === 'fanchmwrt');
+    get('save').disabled = !changed;
+    get('cancel').disabled = !changed || !Array.from(select.options).some(o => o.value === saved.theme);
+    return changed;
+  }
+  function render() {
+    const custom = draft.theme === 'fanchmwrt';
+    select.value = draft.theme;
+    get('custom').hidden = !custom;
+    get('external').hidden = custom;
+    const tone = draft.hue === 'default' ? '219' : draft.hue;
+    const name = colors.get(draft.hue) || '自定义';
+    panel.style.setProperty('--tone', tone);
+    preview.dataset.mode = draft.mode;
+    preview.dataset.style = draft.style;
+    get('caption').textContent = Array.from(styles).find(b => b.dataset.styleId === draft.style).textContent;
+    get('summary').textContent = name + ' · ' + (draft.mode === '1' ? '深色' : '浅色') + '预览';
+    get('name').textContent = name;
+    get('degrees').textContent = draft.hue === 'default' ? '默认' : tone + '°';
+    slider.value = tone;
+    modes.forEach(b => b.setAttribute('aria-pressed', b.dataset.modeId === draft.mode));
+    styles.forEach(b => b.setAttribute('aria-pressed', b.dataset.styleId === draft.style));
+    for (const b of get('colors').children) b.setAttribute('aria-pressed', b.dataset.hue === draft.hue);
+    if (saved.theme === 'fanchmwrt' && document.body.classList.contains('theme_layout')) {
+      const prefs = custom ? draft : saved;
+      root.dataset.darkmode = String(prefs.mode === '1');
+      if (prefs.style !== 'classic') root.dataset.fwxStyle = prefs.style;
+      else delete root.dataset.fwxStyle;
+      if (prefs.hue === 'default') {
+        delete root.dataset.fwxAccent;
+        root.style.removeProperty('--fwx-hue');
+      } else {
+        root.dataset.fwxAccent = 'true';
+        root.style.setProperty('--fwx-hue', prefs.hue);
+      }
+    }
+    note(controls() ? '预览中，尚未保存' : '保存后对所有管理端生效');
+  }
+  function edit(changes) {
+    if (busy || !saved) return;
+    Object.assign(draft, changes);
+    render();
+  }
+  for (const [hue, name] of colors) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ft-swatch';
+    b.title = name;
+    b.setAttribute('aria-label', name);
+    b.dataset.hue = hue;
+    b.style.setProperty('--chip', hue === 'default' ? 'linear-gradient(135deg,#4776db 49%,#252e3b 50%)' :
+      'linear-gradient(145deg,hsl(' + hue + ',88%,68%),hsl(' + hue + ',82%,44%))');
+    b.onclick = () => edit({hue});
+    get('colors').appendChild(b);
+  }
+  modes.forEach(b => { b.onclick = () => edit({mode:b.dataset.modeId}); });
+  styles.forEach(b => { b.onclick = () => edit({style:b.dataset.styleId}); });
+  select.onchange = () => edit({theme:select.value});
+  slider.oninput = () => edit({hue:slider.value});
+  get('cancel').onclick = () => edit(saved);
+  get('reset').onclick = () => edit(defaults);
+  async function request(url, body) {
+    const res = await fetch(url, {method:body ? 'POST' : 'GET', body, cache:'no-store'});
+    if (!res.ok) throw new Error('请求失败，请检查登录状态后重试');
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '主题设置失败');
+    return data;
+  }
+  async function load() {
+    if (busy) return;
+    busy = true;
+    controls();
+    note('正在读取已安装的主题…');
+    try {
+      const data = await request('<%=url("admin/system/theme_list")%>');
+      const ids = Object.keys(data.themes);
+      if (!ids.length) throw new Error('未找到可用主题，请检查主题包');
+      const display = id => Object.prototype.hasOwnProperty.call(labels, id) ? labels[id] : data.themes[id];
+      ids.sort((a,b) => a === 'fanchmwrt' ? -1 : b === 'fanchmwrt' ? 1 : a.localeCompare(b));
+      select.textContent = '';
+      for (const id of ids) {
+        const option = document.createElement('option');
+        option.textContent = display(id);
+        option.value = id;
+        select.appendChild(option);
+      }
+      saved = {theme:data.current, mode:data.mode, hue:data.hue, style:data.style};
+      draft = Object.assign({}, saved);
+      if (!ids.includes(saved.theme)) draft.theme = ids[0];
+      get('current').textContent = ids.includes(saved.theme) ? '正在使用 ' + display(saved.theme) : '原主题不可用，请重新选择';
+      busy = false;
+      render();
+    } catch (err) {
+      busy = false;
+      controls();
+      note('读取失败，请刷新列表或重新登录', true);
+    }
+  }
+  get('reload').onclick = load;
+  get('save').onclick = async () => {
+    if (busy || !saved || get('save').disabled) return;
+    busy = true;
+    controls();
+    note('正在保存…');
+    try {
+      const body = new URLSearchParams(draft);
+      body.set('token', <%=json.stringify(luci.dispatcher.context.authtoken or "")%>);
+      const result = await request('<%=url("admin/system/theme_apply")%>', body);
+      if (result.theme !== draft.theme) throw new Error('请刷新列表核对当前主题');
+      if (draft.theme === 'fanchmwrt') location.reload();
+      else location.replace('<%=url("admin/system/themes")%>');
+    } catch (err) {
+      busy = false;
+      controls();
+      note(err instanceof SyntaxError ? '请检查登录状态后重试' : err.message, true);
+    }
+  };
+  load();
+})();
+</script>
+<%+footer%>

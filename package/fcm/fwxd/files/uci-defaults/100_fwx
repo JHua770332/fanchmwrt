@@ -1,3 +1,7 @@
 #!/bin/sh
+# 保留升级前选择的浅色或深色模式。
+case "$(uci -q get fwx.global.theme_mode)" in
+	0|1) exit 0 ;;
+esac
 uci set fwx.global.theme_mode='1'
 uci commit fwx

@@ -4146,3 +4146,187 @@ div.cbi-value var.cbi-tooltip-container,
 [data-darkmode="true"] .dash .meter {
 	background: #1f2933 !important; 
 }
+
+/* 自选色仅作用于 FanchmWrt。默认配色和信号强弱、错误等状态色保持原样。 */
+:root[data-fwx-accent] {
+	--fwx-tint-start: hsl(var(--fwx-hue), 68%, 22%);
+	--fwx-tint-end: hsl(var(--fwx-hue), 66%, 26%);
+	--fwx-tint-text: hsl(var(--fwx-hue), 76%, 22%);
+	--fwx-tint-selection: hsl(var(--fwx-hue), 58%, 91%);
+	--fwx-tint-side: hsl(var(--fwx-hue), 36%, 97%);
+	--fwx-link: var(--fwx-tint-text);
+	--fwx-action: var(--fwx-tint-start);
+	--fwx-action-hover: var(--fwx-tint-end);
+	--fwx-btn-fill: var(--fwx-action);
+	--primary-color-high: var(--fwx-tint-text);
+	--primary-color-medium: var(--fwx-tint-end);
+	--primary-color-low: var(--fwx-tint-start);
+}
+:root[data-fwx-accent][data-darkmode="true"] {
+	--fwx-tint-start: hsl(var(--fwx-hue), 40%, 15%);
+	--fwx-tint-end: hsl(var(--fwx-hue), 47%, 24%);
+	--fwx-tint-text: hsl(var(--fwx-hue), 72%, 77%);
+	--fwx-tint-selection: hsl(var(--fwx-hue), 30%, 25%);
+	--fwx-tint-side: hsl(var(--fwx-hue), 23%, 14%);
+	--primary-color-medium: var(--fwx-tint-text);
+	--primary-color-low: hsl(var(--fwx-hue), 72%, 84%);
+	--on-primary-color: #111928;
+	--fwx-action: hsl(var(--fwx-hue), 68%, 22%);
+	--fwx-action-hover: hsl(var(--fwx-hue), 66%, 26%);
+}
+:root[data-fwx-accent] body.theme_layout .sidebar-nav {
+	background: var(--fwx-tint-side);
+	--menu-selected-background: var(--fwx-tint-selection);
+	--background-color-low: var(--fwx-tint-selection);
+}
+:root[data-fwx-accent] body.theme_layout .sidebar-nav .nav .active > a,
+:root[data-fwx-accent] body.theme_layout .sidebar-nav > .sidebar_brand,
+:root[data-fwx-accent] body.theme_layout .sidebar_version {
+	color: var(--fwx-tint-text);
+}
+:root[data-fwx-accent] body.theme_layout .tabs,
+:root[data-fwx-accent] body.theme_layout .cbi-tabmenu {
+	--tab-active-text-color: var(--fwx-tint-text);
+}
+@media (min-width: 769px) {
+	:root[data-fwx-accent]:not([data-fwx-style]) body.theme_layout {
+		background-image: linear-gradient(115deg, var(--fwx-tint-start), var(--fwx-tint-end));
+	}
+}
+@media (max-width: 768px) {
+	:root[data-fwx-accent]:not([data-fwx-style]) body.theme_layout > .top-navbar {
+		background: linear-gradient(115deg, var(--fwx-tint-start), var(--fwx-tint-end));
+	}
+}
+
+/* 清透玻璃和玻璃气泡。仅在选择后改变材质，沿用蜂窝栏的网格和状态色。 */
+:root[data-fwx-style] {
+	--glass-tone: var(--fwx-hue, 219);
+	--fwx-glass-base: hsl(var(--glass-tone), 65%, 94%);
+	--fwx-glass-glow: hsla(var(--glass-tone), 92%, 66%, .38);
+	--fwx-glass-halo: hsla(calc(var(--glass-tone) + 40), 97%, 74%, .48);
+	--fwx-glass-panel: rgba(248, 251, 255, .52);
+	--fwx-glass-card: rgba(255, 255, 255, .68);
+	--fwx-glass-menu: rgba(249, 252, 255, .92);
+	--fwx-glass-edge: rgba(255, 255, 255, .82);
+	--fwx-glass-shadow: inset 0 1px 1px rgba(255, 255, 255, .44), 0 8px 26px rgba(25, 48, 87, .09);
+	--fwx-glass-bar: linear-gradient(115deg, hsla(var(--glass-tone), 64%, 20%, .93), hsla(var(--glass-tone), 72%, 28%, .94));
+}
+:root[data-fwx-style][data-darkmode="true"] {
+	--fwx-glass-base: hsl(var(--glass-tone), 44%, 10%);
+	--fwx-glass-glow: hsla(var(--glass-tone), 85%, 54%, .4);
+	--fwx-glass-halo: hsla(calc(var(--glass-tone) + 42), 78%, 53%, .32);
+	--fwx-glass-panel: rgba(17, 26, 42, .45);
+	--fwx-glass-card: rgba(33, 44, 65, .65);
+	--fwx-glass-menu: rgba(25, 35, 54, .94);
+	--fwx-glass-edge: rgba(220, 235, 255, .17);
+	--fwx-glass-shadow: inset 0 1px 1px rgba(255, 255, 255, .12), 0 8px 26px rgba(1, 6, 22, .15);
+	--fwx-glass-bar: linear-gradient(115deg, hsla(var(--glass-tone), 54%, 13%, .95), hsla(var(--glass-tone), 60%, 22%, .92));
+}
+:root[data-fwx-style][data-darkmode] body.theme_layout {
+	background-color: var(--fwx-glass-base);
+	--fwx-ambient: radial-gradient(ellipse at 22% 16%, var(--fwx-glass-glow), transparent 56%),
+		radial-gradient(ellipse at 87% 85%, var(--fwx-glass-halo), transparent 52%),
+		radial-gradient(ellipse at 90% 18%, var(--fwx-glass-glow), transparent 42%);
+	background-image: var(--fwx-ambient);
+	background-size: cover;
+	background-position: center;
+}
+:root[data-fwx-style="glass"][data-darkmode] body.theme_layout {
+	background-image: radial-gradient(circle at 24% 16%, transparent 80px, var(--fwx-glass-edge) 112px, transparent 116px),
+		radial-gradient(circle at 88% 68%, var(--fwx-glass-glow), transparent 115px, var(--fwx-glass-edge) 158px, transparent 163px),
+		var(--fwx-ambient);
+}
+:root[data-fwx-style][data-darkmode] body.theme_layout > .top-navbar {
+	background: var(--fwx-glass-bar);
+	box-shadow: inset 0 -1px rgba(255,255,255,.14);
+}
+:root[data-fwx-style] body.theme_layout .main-layout > .content_panel {
+	background: var(--fwx-glass-panel) !important;
+	box-shadow: var(--fwx-glass-shadow) !important;
+	border-radius: 22px !important;
+}
+:root[data-fwx-style] body.theme_layout .content_panel > #maincontent {
+	background: transparent !important;
+}
+:root[data-fwx-style] body.theme_layout .main-layout > .sidebar-nav {
+	background: var(--fwx-glass-card);
+	box-shadow: inset -1px 0 var(--fwx-glass-edge);
+}
+:root[data-fwx-style] body.theme_layout .sidebar-nav .nav .active > a {
+	border-radius: 24px;
+	background: var(--fwx-glass-menu);
+	box-shadow: var(--fwx-glass-shadow);
+}
+:root[data-fwx-style] body.theme_layout #maincontent .fwx-form-card,
+:root[data-fwx-style] body.theme_layout #maincontent .dash .card,
+:root[data-fwx-style] body.theme_layout #maincontent .dash .mini,
+:root[data-fwx-style] body.theme_layout #maincontent .dashboard_mobile .card,
+:root[data-fwx-style] body.theme_layout #maincontent .dashboard_mobile .mini,
+:root[data-fwx-style] body.theme_layout #maincontent .cbi-section {
+	background: var(--fwx-glass-card);
+	border-color: var(--fwx-glass-edge);
+	border-radius: 20px;
+	box-shadow: var(--fwx-glass-shadow);
+}
+:root[data-fwx-style] body.theme_layout .top-navbar .top-user-dropdown {
+	background: var(--fwx-glass-menu);
+	border: 1px solid var(--fwx-glass-edge);
+	border-radius: 18px;
+	box-shadow: var(--fwx-glass-shadow);
+	-webkit-backdrop-filter: blur(22px) saturate(145%);
+	backdrop-filter: blur(22px) saturate(145%);
+}
+:root[data-fwx-style] body.theme_layout .top-user-dropdown li > a {
+	border-radius: 16px;
+}
+:root[data-fwx-style] body.theme_layout .top-navbar .top-user-button,
+:root[data-fwx-style] body.theme_layout .btn:not(.cbi-dropdown),
+:root[data-fwx-style] body.theme_layout .cbi-button:not(.cbi-dropdown),
+:root[data-fwx-style] body.theme_layout .app-stats-switch-btn,
+:root[data-fwx-style] body.theme_layout .mode-switch-guide-ok,
+:root[data-fwx-style] body.theme_layout .submit-button,
+:root[data-fwx-style] body.theme_layout .btn-edit,
+:root[data-fwx-style] body.theme_layout .btn-add,
+:root[data-fwx-style] body.theme_layout .btn-delete,
+:root[data-fwx-style] body.theme_layout .button-check {
+	--default-btn-background: linear-gradient(160deg, rgba(255,255,255,.12), transparent), var(--fwx-glass-card);
+	border-radius: 999px;
+	box-shadow: inset 0 1px 2px rgba(255,255,255,.46), inset 0 -1px 2px rgba(17,32,64,.12), 0 3px 8px rgba(22,44,78,.11);
+	-webkit-backdrop-filter: blur(10px) saturate(135%);
+	backdrop-filter: blur(10px) saturate(135%);
+}
+:root[data-fwx-style] body.theme_layout .top-navbar .top-user-button {
+	background: linear-gradient(160deg, rgba(255,255,255,.21), rgba(255,255,255,.065));
+	color: #fff;
+}
+:root[data-fwx-style] body.theme_layout .top-navbar .top-user-button:hover,
+:root[data-fwx-style] body.theme_layout .top-navbar .open > .top-user-button {
+	background: rgba(255,255,255,.26);
+}
+:root[data-fwx-style] body.theme_layout .btn.primary,
+:root[data-fwx-style] body.theme_layout .cbi-page-actions .cbi-button-apply,
+:root[data-fwx-style] body.theme_layout .cbi-section-actions .cbi-button-edit {
+	background: linear-gradient(rgba(255,255,255,.09), transparent), hsla(var(--glass-tone), 74%, 20%, .89);
+	color: #fff;
+}
+:root[data-fwx-style] body.theme_layout .fwx-form-card,
+:root[data-fwx-style] body.theme_layout .submit-button,
+:root[data-fwx-style] body.theme_layout .btn-edit,
+:root[data-fwx-style] body.theme_layout .btn-add {
+	--fwx-btn-fill: linear-gradient(rgba(255,255,255,.09), transparent), hsla(var(--glass-tone), 74%, 20%, .89);
+	--fwx-action: hsla(var(--glass-tone), 74%, 20%, .89);
+	--fwx-action-hover: hsla(var(--glass-tone), 78%, 17%, .94);
+}
+@media (max-width: 768px) {
+	:root[data-fwx-style] body.theme_layout .main-layout > .sidebar-nav {
+		background: var(--fwx-glass-menu);
+	}
+}
+@media (prefers-reduced-transparency: reduce) {
+	:root[data-fwx-style][data-darkmode] body.theme_layout {
+		--fwx-glass-card: var(--background-color-high);
+		--fwx-glass-panel: var(--background-color-low);
+		--fwx-glass-menu: var(--background-color-high);
+	}
+}

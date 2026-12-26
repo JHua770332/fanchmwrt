@@ -13,9 +13,10 @@ PKG_LICENSE:=Apache-2.0
 define Package/luci-theme-fanchmwrt/postrm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] || {
-	uci -q delete luci.themes.Bootstrap
-	uci -q delete luci.themes.BootstrapDark
-	uci -q delete luci.themes.BootstrapLight
+	uci -q delete luci.themes.FanchmWrt
+	if [ "$$(uci -q get luci.main.mediaurlbase)" = /luci-static/fanchmwrt ] && [ -d /www/luci-static/bootstrap ]; then
+		uci -q set luci.main.mediaurlbase=/luci-static/bootstrap
+	fi
 	uci commit luci
 }
 endef

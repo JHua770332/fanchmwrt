@@ -53,13 +53,20 @@ const document = {
   body: { dataset: {}, insertBefore(el) { this.nav = el.children[0].children; } },
   addEventListener() {}, querySelector() { return E('a'); }
 };
+const env = { hostname: 'FanchmWrt' };
 const theme = vm.runInNewContext('(function() {' + source + '})()', {
-  L: { env: { hostname: 'FanchmWrt' }, url: (...path) => '/cgi-bin/luci/' + path.join('/') },
+  L: { env, url: (...path) => '/cgi-bin/luci/' + path.join('/') },
   E, poll, request, document, localStorage: { getItem() {} }, _: v => v, baseclass: { extend: v => v }
 });
 
 async function test() {
   await testMenuCache();
+  for (const [section, parent] of [['modem','fwx_advance'], ['system','system']]) {
+    env.dispatchpath = ['admin', section];
+    theme.renderCategoryNav();
+    const link = JSON.stringify(document.body.nav.at(-1));
+    assert.ok(link.includes('/cgi-bin/luci/admin/' + parent + '/themes'));
+  }
   theme.renderCategoryNav();
   assert.equal(jobs.size, 0);
   assert.ok(!document.body.nav.some(n => n.attrs?.class === 'top-cellular'));
@@ -118,3 +125,4 @@ async function test() {
 test().catch(err => { console.error(err); process.exitCode = 1; });
 
 require('./zx7981pm-simslot.js');
+require('./zx7981pm-theme.js');

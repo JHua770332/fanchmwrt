@@ -9,16 +9,14 @@
         import { getuid, getspnam } from 'luci.core';
         const boardinfo = ubus.call('system', 'board');
         const darkpref = 'true';
-        const obj={};
-        obj.config="fwx";
-        obj.section="global";
-        obj.option="theme_mode";
-        const theme_mode=ubus.call('uci', 'get', obj);
+        const appearance = ubus.call('uci', 'get', { config: 'fwx', section: 'global' })?.values ?? {};
+        const hue = appearance.theme_hue;
+        const tinted = type(hue) == 'string' && match(hue, /^[0-9]{1,3}$/) && int(hue) < 360;
         http.prepare_content('text/html; charset=UTF-8');
 -%}
 
 <!DOCTYPE html>
-<html lang="{{ dispatcher.lang }}" data-darkmode="{{ theme_mode && theme_mode.value == 1 ? 'true' : 'false' }}">
+<html lang="{{ dispatcher.lang }}" data-darkmode="{{ appearance.theme_mode == 1 ? 'true' : 'false' }}"{% if (appearance.theme_style == 'glass' || appearance.theme_style == 'frost'): %} data-fwx-style="{{ appearance.theme_style }}"{% endif %}{% if (tinted): %} data-fwx-accent="true" style="--fwx-hue:{{ int(hue) }}"{% endif %}>
 	<head>
 		<meta charset="utf-8">
 		<title>FanchmWrt</title>

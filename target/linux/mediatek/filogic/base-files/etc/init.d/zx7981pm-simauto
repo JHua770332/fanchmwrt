@@ -14,8 +14,7 @@ USE_PROCD=1
 
 is_zx7981pm() {
 	[ "$(cat /proc/device-tree/model 2>/dev/null | tr -d '\0')" = "Zhixin ZX7981PM" ] || \
-		[ "$(board_name 2>/dev/null)" = "zhixin,zx7981pm" ] || \
-		[ -d /sys/class/gpio/5gsim ]
+		[ "$(board_name 2>/dev/null)" = "zhixin,zx7981pm" ]
 }
 
 start_service() {

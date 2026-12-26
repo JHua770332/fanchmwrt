@@ -8,7 +8,8 @@ export work
 sed -e 's|^\. /usr/lib/zx7981pm-sim.sh$|. "$work/sim.sh"|' \
     -e 's|/usr/bin/zx7981pm-simstat --refresh|refresh_test_cache --refresh|g' \
     -e 's|/tmp/zx7981pm|$work/zx7981pm|g' "$src" > "$work/simstat"
-cat > "$work/sim.sh" <<'EOF'
+cp target/linux/mediatek/filogic/base-files/usr/lib/zx7981pm-sim.sh "$work/sim.sh"
+cat >> "$work/sim.sh" <<'EOF'
 SIM_CACHE=$work/cache
 refresh_test_cache() {
 	[ -f "$work/allow-refresh" ] && sh "$work/simstat" "$@"
@@ -16,17 +17,27 @@ refresh_test_cache() {
 sim_norm_slot() { echo 0; }
 sim_ucfg() { echo 0; }
 sim_slot_name() { echo test; }
-sim_gpio_value() { echo "${gpio:-0}"; }
+sim_at_port() { echo mock; }
+sim_modem_vendor() { echo "$vendor"; }
 sim_lock_alive() { [ -e "$work/switching" ]; }
 sim_io_acquire() { return 0; }
 sim_ucfg_default() { echo "$2"; }
-sim_modem_qslot_for() { echo 0; }
-sim_modem_get_simslot() { echo "${interface:-0}"; }
 sim_iface_up() { return 0; }
 sim_modem_is_fibocom() { [ "$vendor" = fibocom ]; }
 sim_at() {
-	touch "$work/read-at"
+	echo "$1" >> "$work/read-at"
 	case "$1" in
+		'AT+GTDUALSIM?'|'AT+QUIMSLOT?')
+			if [ "$changed" = 1 ]; then
+				if [ -e "$work/channel" ]; then echo '+QUIMSLOT: 2'; return; fi
+				touch "$work/channel"
+			fi
+			if [ -n "$channel" ]; then printf '%s\n' "$channel"
+			elif [ "$vendor" = fibocom ]; then echo '+GTDUALSIM: 0,"SUB1","No Service"'
+			else echo '+QUIMSLOT: 1'; fi ;;
+		'AT+ICCID'|'AT+QCCID')
+			if [ -n "$card" ]; then printf '%s\n' "$card"; else echo '+CCID: "0000000000000000001F"'; fi ;;
+		'AT+CCID') printf '%s\n' "$fallback" ;;
 		'AT+CPIN?') echo "${pin:-+CPIN: READY}" ;;
 		'AT+GTCCINFO?'|'AT+QENG="servingcell"') cat "$work/cell" ;;
 		'AT+GTCAINFO?') printf '%s\n' "$ca" ;;
@@ -38,11 +49,11 @@ EOF
 now=$(date +%s)
 cached() { sh "$work/simstat" --cached; }
 [ "$(cached)" = null ]
-for entry in "$now|1" "$((now - 180))|0" "$((now + 180))|0"; do
+for entry in "$now|1" "$((now - 180))|0" "$((now - 30))|0" "$((now + 180))|0"; do
 	echo "$entry|{}" > "$work/cache"
 	[ "$(cached)" = null ]
 done
-for ts in "$now" "$((now - 30))"; do
+for ts in "$now" "$((now - 17))"; do
 	echo "$ts|0|{}" > "$work/cache"
 	[ "$(cached)" = '{}' ]
 done
@@ -119,23 +130,36 @@ check_cell 'NR5G-NSA|78||636666|0|-98|-9|15' <<'EOF'
 +QENG: "NR5G-NSA",460,00,0,-90,15,-11,636666,78
 EOF
 
-# Mismatched GPIO/internal slots must not publish the other card's data.
-for kind in gpio interface pin error; do
-	rm -f "$work/cache"
+# Live requests must bypass even fresh cache and never refill invalid samples.
+export channel='+QUIMSLOT: 2' pin=' +CPIN: "READY" ' card=ERROR fallback='0000000000000000002F'
+sh "$work/simstat" --live | python3 -c '
+import sys,json
+s=json.load(sys.stdin)
+assert s["slotval"]=="1" and s["qslot"]=="2" and s["iccid"].endswith("002") and s["pin_code"]=="12",s'
+unset channel pin card fallback
+for kind in silent conflict invalid pin locked absent error missing mixed changed; do
 	case "$kind" in
-		gpio) export gpio=1; code=101 ;;
-		interface) export interface=1; code=101 ;;
+		silent) export channel=ERROR; code=102 ;;
+		conflict) export channel="$(printf '+QUIMSLOT: 1\n+QUIMSLOT: 2')"; code=102 ;;
+		invalid) export channel='+QUIMSLOT: 0'; code=102 ;;
 		pin) export pin='+CME ERROR: 100'; code=102 ;;
+		locked) export pin='+CME ERROR: SIM PIN required'; code=2 ;;
+		absent) export pin='+CME ERROR: 10'; code=0 ;;
 		error) export pin='ERROR'; code=103 ;;
+		missing) export card=ERROR; code=104 ;;
+		mixed) export card="$(printf '+QCCID: 0000000000000000001\n+QCCID: 0000000000000000002')" fallback=0000000000000000003; code=104 ;;
+		changed) export changed=1; code=102 ;;
 	esac
-	sh "$work/simstat" | python3 -c '
+	sh "$work/simstat" --live | python3 -c '
 import json, sys
 s = json.load(sys.stdin)
-assert s["code"] == sys.argv[1] and not s["iccid"] and not s["operator"] and not s["run"], s
-' "$code"
+assert s["code"] == sys.argv[1] and not any(s[k] for k in ("iccid","rsrp","rat","operator","run")), s
+if sys.argv[2] in ("silent","conflict","invalid","changed"): assert not s["slotval"] and not s["qslot"]
+' "$code" "$kind"
 	cached | python3 -c 'import sys,json; assert json.load(sys.stdin)["code"] == sys.argv[1]' "$code"
-	unset gpio interface pin
+	unset channel pin card changed fallback
 done
+! grep -E 'AT[+](QUIMSLOT|GTDUALSIM|CFUN)=' "$work/read-at" || exit 1
 
 # A cold toolbar request returns immediately. The next poll sees the background result.
 rm -f "$work/cache"

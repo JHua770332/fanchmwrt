@@ -4,16 +4,8 @@
 # ZX7981PM 双卡槽 / SIM 卡设置 公共函数
 # 由 /usr/bin/zx7981pm-simstat / zx7981pm-simswitch / zx7981pm-simauto / zx7981pm-simcfg 引用
 #
-# 硬件说明:
-#   5gsim (GPIO15, ACTIVE_LOW, sysfs 为逻辑值) 用于切换两个 nano-SIM 卡槽。
-#   真机实测 (FM150-AE): 卡槽1 (simsel=0) 对应 5gsim=0, 卡槽2 (simsel=1) 对应 5gsim=1;
-#   仅 5gsim=0 时插在卡槽1 的 SIM 能读到 (AT+CPIN? READY), 5gsim=1 为空槽。
-#   模组内部 SIM 接口:
-#     Quectel RM500U-CN: AT+QUIMSLOT=1 (固定 SIM1)
-#     Fibocom FM150-AE:  AT+GTDUALSIM=0 为 SUB1 (卡槽1, 插卡), =1 为 SUB2 (空槽)
-#   若实际硬件映射不同, 可在 /etc/config/zx7981pm_sim 中调整:
-#     sim_gpio_s0 / sim_gpio_s1   GPIO 输出值
-#     sim_qslot_s0 / sim_qslot_s1 模组内部 SIM 接口值 (Quectel=QUIMSLOT, Fibocom=GTDUALSIM)
+# 双卡直连模组 SIM1/SIM2。卡槽只由 AT 通道确定，simsel 仅记录上次确认值。
+# 统一槽号 0/1，广和通 GTDUALSIM 为 0/1，移远 QUIMSLOT 为 1/2。
 
 SIM_CFG_NAME="zx7981pm_sim"
 SIM_CFG_SECTION="main"
@@ -85,25 +77,21 @@ sim_uptime() {
 sim_at_port() {
 	if [ -z "$SIM_AT_PORT" ]; then
 		SIM_AT_PORT=$(uci -q get 'qmodem.@modem-device[0].at_port' 2>/dev/null)
-		[ -n "$SIM_AT_PORT" ] || SIM_AT_PORT=/dev/ttyUSB3
-		[ -e "$SIM_AT_PORT" ] || SIM_AT_PORT=/dev/ttyUSB3
 	fi
+	[ -n "$SIM_AT_PORT" ] && [ -e "$SIM_AT_PORT" ] || return 1
 	printf '%s' "$SIM_AT_PORT"
 }
 
 # 单次 AT (含 stderr, 便于识别 tom_modem 偶发失败)
 #   QModem 的 ubus-at-daemon 常驻并已打开 AT 口 (at-daemon list 的 is_open=1) 时,
 #   优先走 `tom_modem -u` (经 ubus 转发, 实测 ~0.03s 且不抢串口/不触发 semaphore 失败);
-#   at-daemon 不可用或调用失败时回退为直接访问串口。
+#   守护进程存在时不抢占串口，避免重复下发切卡命令。
 sim_at_raw() {
-	local tmo=${2:-4} port out
-	port=$(sim_at_port)
-	if ubus list at-daemon >/dev/null 2>&1; then
-		out=$(tom_modem -d "$port" -u -o a -c "$1" -t "$tmo" 2>&1 | tr -d '\r')
-		case "$out" in
-			*"Failed to run operation"*|"") ;;
-			*) printf '%s\n' "$out"; return 0 ;;
-		esac
+	local tmo=${2:-4} port
+	port=$(sim_at_port) || return 1
+	if ubus list at-daemon 2>/dev/null | grep -qx at-daemon; then
+		tom_modem -d "$port" -u -o a -c "$1" -t "$tmo" 2>&1 | tr -d '\r'
+		return
 	fi
 	tom_modem -d "$port" -o a -c "$1" -t "$tmo" 2>&1 | tr -d '\r'
 }
@@ -117,7 +105,7 @@ sim_at() {
 		case "$out" in
 			*"Failed to run operation"*)
 				i=$((i + 1))
-				sleep 1
+				[ "$i" -ge "${SIM_AT_TRIES:-4}" ] || sleep 1
 				continue
 				;;
 		esac
@@ -145,6 +133,7 @@ sim_cfun_on() {
 # 兼容: Quectel RM500U (2c7c) / Fibocom FM150-AE (2cb7) 等
 sim_modem_vendor() {
 	local v
+	if [ -n "$SIM_VENDOR" ]; then echo "$SIM_VENDOR"; return; fi
 	v=$(uci -q get 'qmodem.@modem-device[0].manufacturer' 2>/dev/null | tr 'A-Z' 'a-z')
 	if [ -z "$v" ]; then
 		v=$(uci -q get 'qmodem.@modem-device[0].name' 2>/dev/null | tr 'A-Z' 'a-z')
@@ -157,7 +146,7 @@ sim_modem_vendor() {
 	case "$v" in
 		*fibocom*) echo fibocom ;;
 		*quectel*) echo quectel ;;
-		*) echo "${v:-quectel}" ;;
+		*) echo unknown ;;
 	esac
 }
 
@@ -214,70 +203,122 @@ sim_modem_temp() {
 #   Quectel: AT+QUIMSLOT? / AT+QUIMSLOT=<n>   (返回 +QUIMSLOT: <n>)
 #   Fibocom: AT+GTDUALSIM? / AT+GTDUALSIM=<n> (返回 +GTDUALSIM: <n>,"SUBx","N")
 sim_modem_get_simslot() {
-	local out
+	local cmd
 	case "$(sim_modem_vendor)" in
-		fibocom)
-			out=$(sim_at 'AT+GTDUALSIM?' 4 2>/dev/null)
-			printf '%s\n' "$out" | sed -n 's/^+GTDUALSIM:[[:space:]]*\([0-9]*\).*/\1/p' | head -1
-			;;
-		*)
-			out=$(sim_at 'AT+QUIMSLOT?' 4 2>/dev/null)
-			printf '%s\n' "$out" | sed -n 's/^+QUIMSLOT:[[:space:]]*\([0-9]*\).*/\1/p' | head -1
-			;;
+		fibocom) cmd=GTDUALSIM ;;
+		quectel) cmd=QUIMSLOT ;;
+		*) return 1 ;;
 	esac
+	# 拒绝多行相互冲突的结果、异常编号和错误响应。不能把空值当成 SIM1。
+	sim_at "AT+$cmd?" 4 2>/dev/null | awk -v cmd="$cmd" '
+		{
+			line = toupper($0)
+			gsub(/[[:space:]"]/, "", line)
+			if (line == "ERROR" || line ~ /^[+]CMEERROR:/) bad = 1
+			if (index(line, "+" cmd ":") != 1) next
+			sub(/^[^:]+:/, "", line)
+			split(line, f, ",")
+			if (cmd == "GTDUALSIM") {
+				if (f[1] !~ /^[01]$/ || (f[2] ~ /^SUB/ && f[2] != "SUB" (f[1]+1))) bad = 1
+			} else if (line !~ /^[12]$/) bad = 1
+			if (seen && slot != f[1]) bad = 1
+			seen = 1; slot = f[1]
+		}
+		END { if (seen && !bad) print slot; else exit 1 }'
+}
+
+# 查询和切卡共用同一组解析规则，兼容回显、空格、带引号的号码与末尾填充 F。
+sim_read_iccid() {
+	local value
+	value=$(sim_at "$1" 4 2>/dev/null | awk '
+		{
+			gsub(/[[:space:]"]/, "")
+			if ($0 == "ERROR" || $0 ~ /^[+]CMEERROR:/) bad = 1
+			sub(/^[+](ICCID|QCCID|CCID):/, "")
+			sub(/[Ff]$/, "")
+			if ($0 ~ /^[0-9]+$/ && length($0) >= 18 && length($0) <= 22) {
+				if (seen && ("x" id) != ("x" $0)) conflict = 1
+				seen = 1; id = $0
+			}
+		}
+		END { if (conflict || (seen && bad)) exit 1; if (seen) print id }') || return 1
+	if [ -n "$value" ]; then printf '%s\n' "$value"; return 0; fi
+	[ "$1" != 'AT+CCID' ] && sim_read_iccid 'AT+CCID'
+}
+
+sim_pin_code() {
+	sim_at 'AT+CPIN?' 4 2>/dev/null | awk '
+		{
+			line = toupper($0)
+			gsub(/[[:space:]"]/, "", line)
+			if (line == "+CPIN:READY") code = 12
+			else if (line ~ /^[+]CPIN:(SIMPIN|SIMPUK|PH-)/ || line ~ /^[+]CMEERROR:(11|12|SIMPINREQUIRED|SIMPUKREQUIRED)$/) code = 2
+			else if (line ~ /SIMLOCK/) code = 3
+			else if (line ~ /^[+]CMEERROR:(10|SIMNOTINSERTED)$/ || line == "+CPIN:NOTINSERTED") code = 0
+			else if (line ~ /^[+]CMEERROR:(13|15|SIMFAILURE|SIMWRONG)$/) code = 100
+			else if (line == "+CPIN:NOTREADY" || line ~ /^[+]CMEERROR:(14|SIMBUSY)$/) code = 10
+			else if (line == "ERROR") code = 103
+			else if (line ~ /^[+](CMEERROR|CPIN):/) code = 102
+			else next
+			if (seen && code != last) conflict = 1
+			last = code; seen = 1
+		}
+		END { if (seen && !conflict) print last; else print 102 }'
 }
 
 sim_modem_set_simslot() {
 	local n=$1
-	case "$(sim_modem_vendor)" in
-		fibocom) sim_at "AT+GTDUALSIM=$n" 4 2>/dev/null ;;
-		*) sim_at "AT+QUIMSLOT=$n" 4 2>/dev/null ;;
+	case "$(sim_modem_vendor):$n" in
+		fibocom:[01]) sim_at "AT+GTDUALSIM=$n" 4 2>/dev/null ;;
+		quectel:[12]) sim_at "AT+QUIMSLOT=$n" 4 2>/dev/null ;;
+		*) return 1 ;;
 	esac
 }
 
-# 把"用户卡槽号 (0=卡槽1, 1=卡槽2)"换算成模组内部 SIM 接口值:
-#   Fibocom FM150-AE: 卡槽1 -> GTDUALSIM=0 (SUB1, 插卡), 卡槽2 -> GTDUALSIM=1 (SUB2)
-#   Quectel RM500U-CN: 沿用 uci sim_qslot_sN (默认 1, 固定内部 SIM1)
-# 真机实测: FM150 在 GTDUALSIM=1 时 AT+CPIN? 返回 ERROR (SUB2 空槽),
-# 只有 GTDUALSIM=0 能读到卡, 因此不能再沿用 uci 里 Quectel 的默认值 1。
+# 双向转换均拒绝未知厂商和非法值，不能把空读数当作卡槽 1。
 sim_modem_qslot_for() {
-	local target=$1
-	case "$(sim_modem_vendor)" in
-		fibocom)
-			case "$target" in 1) echo 1 ;; *) echo 0 ;; esac
-			;;
-		*)
-			if [ "$target" = "1" ]; then
-				sim_ucfg_default sim_qslot_s1 1
-			else
-				sim_ucfg_default sim_qslot_s0 1
-			fi
-			;;
+	case "$(sim_modem_vendor):$1" in
+		fibocom:[01]) echo "$1" ;;
+		quectel:[01]) echo $(( $1 + 1 )) ;;
+		*) return 1 ;;
 	esac
 }
 
-# 蜂窝拨号接口名 (QModem 生成, 带 modem_config 且 proto=dhcp 的接口)
+sim_slot_from_qslot() {
+	case "$(sim_modem_vendor):$1" in
+		fibocom:[01]) echo "$1" ;;
+		quectel:[12]) echo $(( $1 - 1 )) ;;
+		*) return 1 ;;
+	esac
+}
+
+sim_active_slot() {
+	sim_slot_from_qslot "$(sim_modem_get_simslot)"
+}
+
+# 与上面的 @modem-device[0] 使用同一个 QModem 段。拨号脚本以 alias 或段名建接口。
+sim_modem_section() {
+	uci -q show qmodem 2>/dev/null | sed -n 's/^qmodem\.\([A-Za-z0-9_]*\)=modem-device$/\1/p' | head -1
+}
+
 sim_cell_iface() {
-	local i found=""
-	for i in $(uci -q show network 2>/dev/null | sed -n 's/^network\.\([^.=]*\)\.modem_config=.*/\1/p' | sort -u); do
-		if [ "$(uci -q get "network.$i.proto")" = "dhcp" ]; then
-			found=$i
-			break
-		fi
-	done
-	[ -n "$found" ] || found=2_1
-	printf '%s' "$found"
+	local modem="$1" alias
+	[ -n "$modem" ] || modem=$(sim_modem_section)
+	[ -n "$modem" ] || return 1
+	alias=$(uci -q get "qmodem.$modem.alias")
+	if [ -n "$alias" ]; then printf '%s' "$alias"; else printf '%s' "$modem"; fi
 }
 
 sim_iface_up() {
 	local ifc
-	ifc=$(sim_cell_iface)
-	ifstatus "$ifc" 2>/dev/null | grep -q '"up": true'
+	ifc=$(sim_cell_iface) || return 1
+	[ "$(ifstatus "$ifc" 2>/dev/null | jsonfilter -e '@.up')" = true ]
 }
 
 # 强制从蜂窝设备探测，避免 LAN/WAN 的默认路由给出假阳性。
 sim_online() {
 	local status dev addr
+	[ -n "$1" ] || return 1
 	status=$(ifstatus "$1" 2>/dev/null) || return 1
 	[ "$(printf '%s' "$status" | jsonfilter -e '@.up')" = true ] || return 1
 	dev=$(printf '%s' "$status" | jsonfilter -e '@.l3_device')
@@ -285,9 +326,4 @@ sim_online() {
 	addr=$(sim_ucfg_default pingaddr 119.29.29.29)
 	ping -c 1 -W 3 -I "$dev" "$addr" >/dev/null 2>&1 ||
 		ping -c 1 -W 3 -I "$dev" 223.5.5.5 >/dev/null 2>&1
-}
-
-# GPIO 当前逻辑值 (0/1)
-sim_gpio_value() {
-	cat /sys/class/gpio/5gsim/value 2>/dev/null
 }

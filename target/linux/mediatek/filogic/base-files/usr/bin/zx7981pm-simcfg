@@ -5,7 +5,7 @@
 # (移植自参考固件 usr/bin/mwrt-simcfg; 按模组厂商分派 AT 指令)
 #   广和通 Fibocom FM150-AE (platform=qualcomm) 与 移远 Quectel RM500U-CN 均支持。
 #
-# 每张卡一组设置, 只对"当前卡槽"生效, 换卡(simsel 变了)后自动按新卡槽的设置重新下发。
+# 每张卡一组设置, 只对"当前卡槽"生效, 换卡(模组通道变化)后自动按新卡槽的设置重新下发。
 #
 #  一、漫游 (simcfg_roam_N: 空=不改动  0=关闭漫游  1=开启漫游)
 #     RM500U: AT+QNWPREFCFG="roam_pref",<0-3>
@@ -67,8 +67,10 @@ wait_seconds=0
 sim_io_acquire "$wait_seconds" || exit 0
 sim_lock_alive && exit 0
 
-cur=$(sim_norm_slot "$(sim_ucfg simsel)")
-[ "$(sim_gpio_value)" = "$(sim_ucfg_default "sim_gpio_s$cur" "$cur")" ] || exit 0
+SIM_AT_PORT=$(sim_at_port) || exit 0
+SIM_VENDOR=$(sim_modem_vendor)
+cur=$(sim_active_slot) || exit 0
+[ "$(sim_pin_code)" = 12 ] || exit 0
 
 R=$(sim_ucfg "simcfg_roam_$cur")
 case "$R" in 0|1) ;; *) R="" ;; esac
@@ -304,7 +306,7 @@ want_rec=""
 [ -n "$want_lock" ] && { [ "$want_lock" = "reset" ] && want_rec=reset || want_rec="lock:$want_lock"; }
 
 if alive; then
-	[ "$(sim_modem_get_simslot)" = "$(sim_modem_qslot_for "$cur")" ] || exit 0
+	[ "$(sim_active_slot)" = "$cur" ] && [ "$(sim_pin_code)" = 12 ] || exit 0
 	# 漫游
 	if [ -n "$R" ] && { [ "$S_ROAM" != "$R" ] || [ $verify = 1 ]; }; then
 		do_roam "$R" || fail=1

@@ -76,14 +76,24 @@ update_sim_slot()
 	board=$(board_name)
 	case $board in
 		zhixin,zx7981pm)
-			# 两个实体卡槽可以共用模组 SIM1。重拨验证期间 simsel 还是原卡。
-			local gpio g0 g1
-			gpio=$(cat /sys/class/gpio/5gsim/value 2>/dev/null)
-			g0=$(uci -q get zx7981pm_sim.main.sim_gpio_s0)
-			g1=$(uci -q get zx7981pm_sim.main.sim_gpio_s1)
-			case "${g0:-0}:${g1:-1}:$gpio" in
-				0:1:0|1:0:1) sim_slot=1 ;;
-				0:1:1|1:0:0) sim_slot=2 ;;
+			# 在子 shell 中复用卡槽页的 AT 校验，按本次拨号的串口读取。
+			# 切卡尚未提交时 simsel 仍是原卡，不能用来选择 PIN。
+			local active brand
+			brand=$(printf '%s' "$manufacturer" | tr 'A-Z' 'a-z')
+			case "$brand" in
+				fibocom|quectel)
+					active=$(
+						. /usr/lib/zx7981pm-sim.sh
+						[ -n "$at_port" ] || exit 1
+						SIM_AT_PORT=$at_port
+						SIM_VENDOR=$brand
+						SIM_AT_TRIES=2
+						sim_active_slot
+					)
+					case "$active" in
+						0|1) sim_slot=$((active + 1)) ;;
+						*) sim_slot=unknown ;;
+					esac ;;
 				*) at_get_slot ;;
 			esac
 			;;

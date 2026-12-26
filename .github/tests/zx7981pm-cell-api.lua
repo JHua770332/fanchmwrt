@@ -83,7 +83,9 @@ package.loaded["luci.jsonc"].parse = function(raw)
 	return raw
 end
 package.loaded["luci.util"].exec = function(cmd)
-	if cmd == "/usr/bin/zx7981pm-simswitch --start 1 0 2>/dev/null" then
+	if cmd == "/usr/bin/zx7981pm-simstat --live 2>/dev/null" then return status and "{}" or "null" end
+	if cmd == "/usr/bin/zx7981pm-simswitch --start 1 0 2>/dev/null" or
+	   cmd == "/usr/bin/zx7981pm-simswitch --start 0 1 2>/dev/null" then
 		started = started + 1
 		return startResult
 	end
@@ -112,6 +114,17 @@ assert(response.stat.busy == 1 and response.switch.phase == "connecting" and res
 running = false
 modem.api_status()
 assert(response.switch.phase == "failed" and response.switch.reason:find("中断"))
+task = nil
+form = {live = "1"}
+status = {busy = 0, slotval = "1", pin_code = "12", qslot = "1"}
+modem.api_status()
+assert(response.stat.slotval == "1" and response.stat.pin_code == "12" and response.cfg.simsel == "0")
+status = nil
+modem.api_status()
+assert(not response.ok and response.error:find("AT"))
+form, startResult = {slot = "0", from = "1"}, "124-46"
+modem.api_simset()
+assert(response.ok and started == 3, "AT slot must take precedence over stale UCI")
 form = {simauto = "1", simauto_down = "4", simauto_s0 = "0", simauto_s1 = "0"}
 modem.api_autosave()
 assert(not response.ok and response.error:find("至少"))

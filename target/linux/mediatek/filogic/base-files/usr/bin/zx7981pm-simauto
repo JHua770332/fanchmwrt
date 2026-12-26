@@ -18,7 +18,7 @@
 #    · 开机 3 分钟内只观察不动作;
 #    · 切完先等 60 秒让模组注册、拨号, 这段时间不计掉线周期;
 #    · 两次自动切换之间最少间隔 5 分钟, 一小时最多自动切 6 次;
-#    · 用户手动换卡槽(simsel 变了)或开关关了: 计数清零, 重新观察;
+#    · 用户手动换卡槽(AT 通道变化)或开关关了: 计数清零, 重新观察;
 #    · 模组还没就绪(simstat 读不到、busy)不计入失败。
 #
 # 状态写 /tmp/zx7981pm-simauto.json, 日志 /tmp/zx7981pm-simauto.log。
@@ -44,25 +44,17 @@ log() {
 
 ucfg() { uci -q get "${SIM_CFG_NAME}.${SIM_CFG_SECTION}.$1" 2>/dev/null; }
 
-# 读 simstat 的 JSON, 输出: "<busy> <code>"
+# 读 simstat 的 JSON, 输出: "<busy> <code> <slot> <rsrp>"
 read_sim() {
-	local j busy code
+	local j busy code slot rsrp
 	j=$(/usr/bin/zx7981pm-simstat 2>/dev/null)
 	busy=$(echo "$j" | sed -n 's/.*"busy": *\([0-9]*\).*/\1/p')
 	code=$(echo "$j" | sed -n 's/.*"code": *"\([^"]*\)".*/\1/p')
-	echo "${busy:-0} ${code:-x}"
+	slot=$(echo "$j" | sed -n 's/.*"slotval": *"\([01]\)".*/\1/p')
+	rsrp=$(echo "$j" | sed -n 's/.*"rsrp": *"\(-\{0,1\}[0-9]*\)".*/\1/p')
+	echo "${busy:-1} ${code:-x} ${slot:-x} $rsrp"
 }
 is_nocard() { case "$1" in 0|98|99|100) return 0 ;; *) return 1 ;; esac; }
-
-# 当前 RSRP (dBm 整数; 读不到/数据过期输出空)
-read_rsrp() {
-	local f=/tmp/zx7981pm_cellinfo.json ts now
-	[ -f "$f" ] || return
-	ts=$(sed -n 's/^{"ts": *\([0-9]*\).*/\1/p' "$f" | head -1)
-	now=$(date +%s)
-	[ -n "$ts" ] && [ $((now - ts)) -le 60 ] || return
-	sed -n 's/.*"serving":{[^}]*"rsrp": *\(-\{0,1\}[0-9]*\).*/\1/p' "$f" | head -1
-}
 
 # 该卡槽是否允许参与自动切换
 slot_allowed() {
@@ -131,8 +123,7 @@ switch_from() {
 
 ONCE=0
 [ "$1" = "once" ] && { CYCLE=0; ONCE=1; }
-CELL_IF=$(sim_cell_iface)
-log "自动切卡守护进程启动, 蜂窝接口 $CELL_IF"
+log "自动切卡守护进程启动"
 
 down=0; simerr=0; weak=0
 last_slot=""; last_switch=0; grace_until=0; grace_msg="启动观察中"
@@ -155,7 +146,15 @@ while true; do
 	now=$(date +%s)
 	[ $((now - SW_WIN_START)) -ge 3600 ] && { SW_WIN_START=$now; SW_CNT=0; }
 
-	cur=$(sim_norm_slot "$(ucfg simsel)")
+	# 卡槽、状态和信号来自同一份 AT 采样，不混用配置或上一张卡的信号。
+	set -- $(read_sim); sbusy=$1; scode=$2; cur=$3; rsrp=$4
+	case "$sbusy:$scode:$cur" in
+		1:*|*:x:*|*:2:*|*:3:*|*:10:*|*:101:*|*:102:*|*:104:*|*:*:x)
+			down=0; simerr=0; weak=0
+			write_state "等待读取或核对 SIM 状态" "" 0
+			[ "$ONCE" = 1 ] && exit 0
+			continue ;;
+	esac
 	if [ "$cur" != "$last_slot" ]; then
 		[ -n "$last_slot" ] && log "卡槽变为 $(sim_slot_name "$cur")(非本进程切换), 计数清零"
 		last_slot=$cur; down=0; simerr=0; weak=0; clear_bad "$cur"
@@ -174,13 +173,6 @@ while true; do
 	recent=$(jsonfilter -i /tmp/zx7981pm-simswitch.json -e '@.ts' 2>/dev/null)
 	case "$recent" in ''|*[!0-9]*) ;; *) [ "$recent" -le "$now" ] && [ "$recent" -gt "$last_switch" ] && last_switch=$recent ;; esac
 
-	set -- $(read_sim); sbusy=$1; scode=$2
-	case "$sbusy:$scode" in
-		1:*|*:x|*:10|*:101|*:102)
-			write_state "等待读取或核对 SIM 状态" "$cur" "$down"
-			[ "$ONCE" = 1 ] && exit 0
-			continue ;;
-	esac
 	if ! slot_allowed "$cur"; then
 		reason="当前卡槽已取消勾选"
 	elif is_nocard "$scode"; then
@@ -195,7 +187,7 @@ while true; do
 
 	# 条件1: 掉线周期
 	if [ -z "$reason" ]; then
-		if sim_online "$CELL_IF"; then
+		if sim_online "$(sim_cell_iface)"; then
 			[ "$down" -gt 0 ] && log "线路恢复"
 			down=0
 		else
@@ -210,7 +202,6 @@ while true; do
 		thr=$(ucfg "simauto_sig$cur")
 		case "$thr" in ''|*[!0-9-]*) thr="" ;; esac
 		if [ -n "$thr" ] && [ "$thr" -lt 0 ]; then
-			rsrp=$(read_rsrp)
 			if [ -n "$rsrp" ] && [ "$rsrp" -lt "$thr" ]; then
 				weak=$((weak + 1))
 				[ "$weak" -ge 3 ] && reason="信号过弱(RSRP $rsrp 低于阈值 $thr)"

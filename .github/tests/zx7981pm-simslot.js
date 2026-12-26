@@ -47,7 +47,7 @@ function setup() {
 function run(phase, saved, expected, id = '123-45', target = '1') {
   const { $, dialogs, pending, timer, confirm } = setup();
   const status = (busy, simsel, stage, code = '12') => ({
-    ok: true, stat: { busy, code, slotval: simsel, run: 1 }, cfg: { simsel },
+    ok: true, stat: { busy, code, slotval: simsel, run: 1, iccid: 'mock-' + simsel }, cfg: { simsel },
     switch: stage && { id, target, from: '0', phase: stage, reason: '未检测到 SIM 卡' }
   });
   pending.shift().reply(status(0, '0'));
@@ -79,6 +79,12 @@ function run(phase, saved, expected, id = '123-45', target = '1') {
   assert.equal($('#sim-slot').label, '切换中');
   assert.equal($('#sim-run').classes['sim-ok'], false);
   timer();
+  if (phase === 'done' && id === '123-45' && target === '1') {
+    pending.shift().reply(status(0, saved, phase, ''));
+    assert.equal(dialogs.length, 0);
+    assert.equal($('#slot-result').classes.verified, false);
+    timer();
+  }
   pending.shift().reply(status(0, saved, phase));
   assert.equal(dialogs.length, 1);
   assert.match(dialogs[0].text, expected);
@@ -106,7 +112,7 @@ function overview() {
   const { $, pending, timer } = setup();
   const sample = {ok: true, cfg: {simsel: '0', simauto: '0', simcfg: {'0': {ftband: '41'}}},
     stat: {busy: 0, slotval: '0', code: '12', run: 1, operator: '46001', rat: 'NR5G-SA', band: 78, bw: 100,
-      rsrp: -87, rsrq: '-9.5', sinr: '0', pci: 0, arfcn: 634100, gpio: '0', qslot: '1',
+      rsrp: -87, rsrq: '-9.5', sinr: '0', pci: 0, arfcn: 634100, pin_code: '12', qslot: '0',
       imei: 'test-imei-0712', iccid: 'test-card-7310', imsi: 'test-user-5261'},
     modem: {name: 'FM150-AE', network: 'wwan1'}};
   const poll = (stat = {}, cfg = {}) => {
@@ -120,7 +126,8 @@ function overview() {
   assert.equal($('#sim-band').label, 'n78 / 100 MHz');
   assert.equal($('#sim-cell').label, 'ARFCN 634100 / PCI 0');
   assert.match($('#mod-port').label, /^wwan1 /);
-  assert.match($('#sim-route').label, /GTDUALSIM=1/);
+  assert.match($('#sim-route').label, /GTDUALSIM=0/);
+  assert.equal($('#sim-pin').label, 'READY');
   assert.equal($('#meter-rsrp').attrs['data-level'], '2');
   assert.equal($('#grade-rsrq').label, '优秀');
   assert.equal($('#sim-sinr').label, '0 dB');
@@ -144,8 +151,12 @@ function overview() {
   assert.equal($('#grade-sinr').label, '较差');
   poll({slotval: '1'}, {simsel: '1'});
   assert(!$('#sim-iccid').label.includes('test'));
-  poll({slotval: '1'});
-  assert.equal($('#sim-slot').label, '待核对');
+  poll({slotval: '1', qslot: '1'});
+  assert.equal($('#sim-slot').label, '卡槽 2');
+  assert.equal($('#cfg-save').props.disabled, false);
+  assert.equal($('#slot-card-1').classes.active, true);
+  poll({slotval: '', code: '102'});
+  assert.equal($('#slot-card-0').props.disabled, true);
   assert.equal($('#cfg-save').props.disabled, true);
   for (const state of [{busy: 1}, {code: '101'}, {code: '102'}, {code: '103'}, {code: '0'}]) {
     poll(state);
@@ -166,6 +177,8 @@ function overview() {
   $('#sim-refresh').events.click();
   $('#sim-refresh').events.click();
   assert.equal(pending.length, 1);
+  assert.equal(pending[0].data.live, '1');
+  assert.equal($('#sim-refresh').props.disabled, true);
   pending.shift().reply({ok: false});
   assert.equal($('#sim-run').label, '状态已过期');
   $('#slot-save').events.click();
@@ -185,4 +198,14 @@ function overview() {
   assert.equal($('#cfg-ftband').val(), '78');
 }
 overview();
+{
+  const { $, pending, confirm } = setup();
+  pending.shift().reply({ok: true, cfg: {simsel: '0'}, stat: {busy: 0, slotval: '1', code: '12', iccid: 'mock'}});
+  $('.slot-card').events.click.call($('#slot-card-0'));
+  $('#slot-save').events.click();
+  confirm();
+  const post = pending.shift();
+  assert.equal(post.data.from, '1');
+  assert.equal(post.data.slot, '0');
+}
 console.log('SIM slot page, confirmation, polling, rollback, signal grades, privacy and edits OK');

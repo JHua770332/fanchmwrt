@@ -183,6 +183,10 @@ update_config()
     driver=$(get_driver)
     update_sim_slot
     case $sim_slot in
+        unknown)
+        # 未能核验通道时清空上次拨号参数，不套用卡槽 1 的 PIN。
+        apn=""; username=""; password=""; auth=""; pincode=""
+        ;;
         1)
         config_get apn $modem_config apn
         config_get username $modem_config username

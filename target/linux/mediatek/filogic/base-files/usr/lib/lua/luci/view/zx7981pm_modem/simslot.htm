@@ -163,7 +163,7 @@
     <div class="sim-row">
       <span class="note" id="sim-ts"></span>
       <button type="button" class="pill" id="sim-refresh">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-2 6"/></svg>刷新状态
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-2 6"/></svg><span id="refresh-text">AT 查询</span>
       </button>
     </div>
   </div>
@@ -376,6 +376,7 @@
         <div><span class="note">模组</span><span id="mod-name">--</span></div>
         <div class="wide"><span class="note">蜂窝接口 / AT 口</span><span id="mod-port">--</span></div>
         <div><span class="note">小区</span><span id="sim-cell">--</span></div>
+        <div><span class="note">AT 读卡状态</span><span id="sim-pin">--</span></div>
         <div class="wide"><span class="note">当前硬件状态</span><span id="sim-route">--</span></div>
         <div class="wide"><span class="note">卡槽映射</span><span id="sim-pins">--</span></div>
         <div class="wide"><span class="note">ICCID</span><span id="sim-iccid">--</span></div>
@@ -409,9 +410,9 @@
   var pollTick = 0;
   var saving = false;
   var pickSlot = null;      // 用户在卡槽选择里点了但还没保存的卡槽
-  var lastSavedSlot = null; // 上一次看到的已保存 simsel (用于判断外部切换)
+  var lastActiveSlot = null; // 上一次模组回读到的槽位
   var switching = null;     // 正在切换到的卡槽
-  var switchId = null;
+  var switchId = null, resultPolls = 0;
   var autoDirty = false;
   var cfgDirty = false;
   var cfgSlot = null;       // SIM 卡设置页签当前显示的卡槽
@@ -465,12 +466,18 @@
     var task = d.switch || {};
     var busy = Number(d.stat.busy) === 1;
     var result = resultText(task);
-    var code = d.stat.code;
-    var valid = !slotMismatch(d) && (code == null || code === '' || String(code) === '12') &&
-      (task.phase === 'done' || task.phase === 'offline' ? String(d.cfg.simsel) === String(task.target) :
-       task.phase === 'restored' || task.phase === 'restored_offline' ? String(d.cfg.simsel) === String(task.from) : true);
-    if (!valid && task.phase !== 'failed' && task.phase !== 'restored_offline') result = '';
+    var expected = /^(done|offline)$/.test(task.phase) ? task.target : task.from;
+    var fresh = !task.ts || Number(d.stat.ts) >= Number(task.ts);
+    var valid = fresh && slotKnown(d) && String(d.stat.code) === '12' && !!d.stat.iccid &&
+      String(d.stat.slotval) === String(expected);
+    if (!valid && task.phase !== 'failed') result = '';
     if (!busy && switchId !== null) {
+      // 切卡结束后，首轮异步采样可能尚未完成，不能用提交记录代替 AT 回读。
+      if (task.id === switchId && task.phase !== 'failed' &&
+          (!fresh || !d.stat.code || /^(10|102|104)$/.test(d.stat.code)) && ++resultPolls <= 20) {
+        $('#slot-result').removeClass('show verified');
+        return;
+      }
       if (task.id !== switchId || String(task.target) !== switching || !result) {
         result = '无法确认本次切卡结果，请查看切卡日志';
         valid = false;
@@ -498,16 +505,14 @@
     $('#grade-' + key).text(['较差', '一般', '良好', '优秀'][level] || '');
     $('#sim-' + key).text(valid ? value + (key === 'rsrp' ? ' dBm' : ' dB') : '--');
   }
-  function slotMismatch(d) {
-    var s = d.stat;
-    return String(s.code) === '101' ||
-      (/^[01]$/.test(s.slotval) && String(s.slotval) !== String(d.cfg.simsel));
+  function activeSlot(d) {
+    return slotKnown(d) ? String(d.stat.slotval) : '';
   }
   function cardError(code) {
     return !/^(1|10|11|12)$/.test(code);
   }
   function slotKnown(d) {
-    return !slotMismatch(d) && /^\d+$/.test(d.stat.code) && String(d.stat.code) !== '102';
+    return /^[01]$/.test(d.stat.slotval) && /^\d+$/.test(d.stat.code) && !/^(101|102)$/.test(d.stat.code);
   }
   var reveal = false;
   function showIdentifiers(show) {
@@ -533,21 +538,24 @@
     var code = String(s.code);
     var ready = known && code === '12';
     var error = known && cardError(code);
-    var current = busy ? '切换中' : slotMismatch(d) ? '待核对' : known ? slotName(d.cfg.simsel) : '--';
+    var current = busy ? '切换中' : known ? slotName(s.slotval) : code === '101' ? '待核对' : '--';
     $('#sim-slot').text(current);
     $('#auto-cur').text(current);
-    $('#sim-text').text(busy ? '正在核验' : slotMismatch(d) ? '卡槽状态不一致' :
-      ready ? 'SIM 正常' : s.text || '等待读取').toggleClass('sim-err', error || (!busy && slotMismatch(d)));
+    $('#sim-text').text(busy ? '正在核验' : code === '101' ? '卡槽状态不一致' :
+      ready ? 'SIM 正常' : s.text || '等待读取').toggleClass('sim-err', error || (!busy && /^(101|102)$/.test(code)));
     var linked = ready && /^[01]$/.test(s.run);
     $('#sim-run').text(!linked ? '接口待确认' : Number(s.run) ? '接口已连接' : '接口未连接')
       .toggleClass('sim-ok', linked && Number(s.run) === 1).toggleClass('sim-err', linked && Number(s.run) === 0);
 
     var fib = /fibocom|fm150|fm160|fm350|fm650/i.test(name + ' ' + (m.manufacturer || ''));
     function number(v) { return /^\d+$/.test(v) ? v : '--'; }
-    $('#sim-route').text(busy ? '切换中' : 'simsel=' + number(d.cfg.simsel) + ' · 5gsim=' + number(s.gpio) +
-      (s.qslot ? (fib ? ' · GTDUALSIM=' : ' · QUIMSLOT=') + s.qslot : ''));
-    $('#sim-pins').text('卡槽 1 → GPIO ' + number(d.cfg.sim_gpio_s0) + ' · 卡槽 2 → GPIO ' + number(d.cfg.sim_gpio_s1));
-    showIdentifiers(reveal && String(d.cfg.simsel) === lastSavedSlot);
+    var pin = { '0': '无卡', '2': '需要 PIN / PUK', '3': 'SIM 锁定', '10': '初始化中',
+      '12': 'READY', '100': '读卡失败', '102': '未确认', '103': 'ERROR' };
+    $('#sim-pin').text(busy ? '--' : pin[s.pin_code] || '--');
+    var cmd = fib ? 'GTDUALSIM' : /quectel|rm[0-9]/i.test(name + ' ' + (m.manufacturer || '')) ? 'QUIMSLOT' : '';
+    $('#sim-route').text(busy ? '切换中' : cmd && known ? 'AT+' + cmd + '=' + number(s.qslot) + ' · ' + current : '--');
+    $('#sim-pins').text(!cmd ? '--' : fib ? 'SIM1 → 0 · SIM2 → 1' : 'SIM1 → 1 · SIM2 → 2');
+    showIdentifiers(reveal && activeSlot(d) === lastActiveSlot);
     var radio = ready ? s : {};
     $('#sim-op').text(busy ? '正在切卡' : ready ? carrier(radio.operator) : error ? 'SIM 异常' : '等待网络');
     $('#sim-rat').text(radio.rat === 'NR5G-SA' ? '5G SA' : radio.rat === 'NR5G-NSA' ? '5G NSA' : radio.rat || '--');
@@ -561,38 +569,37 @@
   }
 
   function renderSlots(d) {
-    var cfg = d.cfg, s = d.stat;
-    var cur = String(cfg.simsel);
+    var s = d.stat, cur = activeSlot(d);
     var busy = Number(s.busy) === 1 || switching !== null;
     var task = d.switch || {};
     var restoring = task.phase === 'restoring' && (switchId === null || switchId === task.id);
     var target = restoring ? task.from : switching !== null ? switching : task.target;
-    var mismatch = slotMismatch(d);
-    if (busy || (lastSavedSlot !== null && lastSavedSlot !== cur)) pickSlot = null;
-    lastSavedSlot = cur;
+    if (busy || (lastActiveSlot !== null && lastActiveSlot !== cur)) pickSlot = null;
+    lastActiveSlot = cur;
     var known = slotKnown(d);
     for (var i = 0; i < 2; i++) {
       var n = String(i);
-      var current = !busy && !mismatch && cur === n;
+      var current = !busy && known && cur === n;
       var selected = busy ? String(target) === n : pickSlot === n;
-      var badge = selected ? (busy ? '处理中' : '待切换') : current ? (known ? '当前卡槽' : '已配置') : '';
+      var badge = selected ? (busy ? '处理中' : '待切换') : current ? '当前卡槽' : '';
       $('#slot-card-' + n).toggleClass('active', current && known).toggleClass('pending', selected)
         .toggleClass('fault', current && known && cardError(s.code))
         .attr('aria-pressed', selected || (current && pickSlot === null) ? 'true' : 'false')
-        .prop('disabled', busy || saving);
+        .prop('disabled', busy || saving || !known);
       $('#slot-badge-' + n).toggleClass('on', current && known).text(badge);
       var sub = '切换后读取 SIM 信息';
       if (busy) sub = selected ? (restoring ? '正在恢复原卡' : '正在核验') : '等待切卡结果';
-      else if (mismatch) sub = '请选择要重新核对的卡槽';
+      else if (!known) sub = '等待读取模组通道';
       else if (current) sub = String(s.code) === '12' ? carrier(s.operator) : s.text || '等待读取';
       $('#slot-sub-' + n).text(sub);
     }
-    var canSave = !busy && pickSlot !== null && (pickSlot !== cur || mismatch) && !saving;
+    var canSave = !busy && pickSlot !== null && known && pickSlot !== cur && !saving;
+    $('#sim-refresh').prop('disabled', busy || saving || !!request);
     $('#slot-save').prop('disabled', !canSave).text(busy ? '切换中…' : canSave ? '切换到' + slotName(pickSlot) : '切换卡槽');
     $('#auto-save').prop('disabled', busy || saving);
-    $('#cfg-save').prop('disabled', busy || saving || mismatch);
+    $('#cfg-save').prop('disabled', busy || saving || !known);
     $('#slot-tip').text(busy ? progressText(d) : canSave ? '已选择' + slotName(pickSlot) + '，确认后蜂窝网络会短暂断开。' :
-      mismatch ? '卡槽状态与配置不一致，请重新选择。' : '先选择目标卡槽，再确认切换。读卡失败时会尝试恢复原卡。');
+      !known ? '尚未确认当前卡槽，请使用 AT 查询。' : '先选择目标卡槽，再确认切换。读卡失败时会尝试恢复原卡。');
   }
 
   // ---------------- 渲染: 自动切卡 ----------------
@@ -691,11 +698,11 @@
   }
   function renderSimCfg(d) {
     var cfg = d.cfg || {};
-    var curSlot = String(cfg.simsel) === '1' ? '1' : '0';
-    if (cfgSlot === null) cfgSlot = curSlot;
+    var curSlot = activeSlot(d);
+    if (cfgSlot === null) cfgSlot = curSlot || '0';
     if (!cfgDirty && !saving) fillCfgForm(cfgSlot);
 
-    var pending = switching !== null || Number(d.stat.busy) === 1 || slotMismatch(d);
+    var pending = switching !== null || Number(d.stat.busy) === 1 || !slotKnown(d);
     $('#cfg-summary').text(cfgDirty ? slotName(cfgSlot) + ' · 未保存' : '漫游 · n79 · 定时锁频');
     $('#cfg-tabs .seg-btn').each(function() {
       var n = $(this).attr('data-slot');
@@ -770,19 +777,24 @@
     $('#sim-run').text('状态已过期').removeClass('sim-ok sim-err');
     $('#sim-page').addClass('stale');
   }
-  function refresh() {
+  function refresh(live) {
     if (!active || request) return;
     if (saving) { schedule(1000); return; }
     $('#sim-refresh').prop('disabled', true);
-    request = $.ajax({ url: status_url, dataType: 'json', cache: false, timeout: 15000 })
+    live = live === true && switching === null && !(lastStatus && Number(lastStatus.stat.busy));
+    if (live) $('#refresh-text').text('查询中…');
+    request = $.ajax({ url: status_url, data: live ? { live: '1' } : {}, dataType: 'json',
+      cache: false, timeout: live ? 60000 : 15000 })
       .done(function(resp) {
         if (!resp || resp.ok !== true || !resp.stat || !resp.cfg || !/^[01]$/.test(resp.cfg.simsel)) {
           unavailable();
+          if (live) message((resp && resp.error) || '未能读取模组状态，请重试', false);
           schedule(3000);
           return;
         }
-        if (lastSavedSlot !== null && lastSavedSlot !== String(resp.cfg.simsel) && !cfgDirty)
-          cfgSlot = String(resp.cfg.simsel);
+        if (slotKnown(resp) && lastActiveSlot !== activeSlot(resp) && !cfgDirty)
+          cfgSlot = activeSlot(resp);
+        if (lastStatus && lastStatus.stat.iccid !== resp.stat.iccid) reveal = false;
         if (!lastStatus) formFields.prop('disabled', false);
         lastStatus = resp;
         updateSwitch(resp);
@@ -802,12 +814,14 @@
       .fail(function(xhr, status) {
         if (status !== 'abort') {
           unavailable();
+          if (live) message('AT 查询超时或连接中断，请重试', false);
           schedule(5000);
         }
       })
       .always(function() {
         request = null;
-        $('#sim-refresh').prop('disabled', false);
+        $('#refresh-text').text('AT 查询');
+        $('#sim-refresh').prop('disabled', loaded && (switching !== null || Number(lastStatus.stat.busy) === 1));
       });
     if (pollTick % 4 === 0) loadLogs();
   }
@@ -820,7 +834,7 @@
   $('#sim-refresh').on('click', function() {
     if (request || saving) return;
     clearTimeout(timer);
-    refresh();
+    refresh(true);
   });
   $('#log-toggle').on('click', function() {
     var open = $(this).attr('aria-expanded') !== 'true';
@@ -837,8 +851,9 @@
   $('.slot-card').on('click', function() {
     if (saving || switching !== null || !loaded || Number(lastStatus.stat.busy) === 1) return;
     var n = $(this).attr('id').replace('slot-card-', '');
-    var cur = String((lastStatus.cfg || {}).simsel) === '1' ? '1' : '0';
-    if (n === cur && !slotMismatch(lastStatus)) { pickSlot = null; }
+    var cur = activeSlot(lastStatus);
+    if (!cur) return;
+    if (n === cur) { pickSlot = null; }
     else if (pickSlot === n) { pickSlot = null; }
     else { pickSlot = n; }
     if (lastStatus) renderSlots(lastStatus);
@@ -846,12 +861,13 @@
   $('#slot-save').on('click', function() {
     if (saving || switching !== null || !loaded || pickSlot === null) return;
     var target = pickSlot;
-    var from = String(lastStatus.cfg.simsel);
+    var from = activeSlot(lastStatus);
+    if (!from || from === target) return;
     if (Number(lastStatus.stat.busy) === 1) return;
     var hint = String(lastStatus.cfg.simauto) === '1' && String(lastStatus.cfg['simauto_s' + target]) === '0'
       ? '此卡槽未参与自动切卡，冷却结束后可能自动切回。' : '';
     showConfirmModal('确定切换到' + slotName(target) + '吗？蜂窝网络会暂时断开。读卡失败时将尝试恢复原卡。新卡重拨后仍未联网时，原卡之前能联网就尝试切回，否则保留新卡。' + hint, function() {
-      if (saving || !loaded || switching !== null || pickSlot !== target || Number(lastStatus.stat.busy) === 1) return;
+      if (saving || !loaded || switching !== null || pickSlot !== target || from !== activeSlot(lastStatus) || Number(lastStatus.stat.busy) === 1) return;
       saving = true;
       clearTimeout(timer);
       if (request) request.abort();
@@ -859,11 +875,12 @@
       $('#slot-tip').text('正在提交…');
       $.ajax({
         url: set_url, type: 'POST', dataType: 'json', timeout: 20000,
-        data: { slot: target, from: from, retry: from === target ? '1' : '0', token: token }
+        data: { slot: target, from: from, token: token }
       }).done(function(resp) {
         if (resp && resp.ok === true && resp.id && String(resp.target) === target) {
           switching = target;
           switchId = resp.id;
+          resultPolls = 0;
           pickSlot = null;
           $('#slot-result').removeClass('show verified');
           renderModem(lastStatus);
@@ -984,9 +1001,9 @@
   });
   $('#cfg-save').on('click', function() {
     if (saving || !loaded || cfgSlot === null || switching !== null ||
-        Number(lastStatus.stat.busy) === 1 || slotMismatch(lastStatus)) return;
+        Number(lastStatus.stat.busy) === 1 || !slotKnown(lastStatus)) return;
     var slot = cfgSlot;
-    var curSlot = String((lastStatus.cfg || {}).simsel) === '1' ? '1' : '0';
+    var curSlot = activeSlot(lastStatus);
     var ft = $('#cfg-ft').prop('checked') ? '1' : '0';
     var band = $.trim(String($('#cfg-ftband').val() || '')).replace(/[nN,;:]+/g, ' ').replace(/\s+/g, ' ');
     var start = String($('#cfg-ftstart').val() || '07:00');

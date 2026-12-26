@@ -74,7 +74,7 @@ end
 local function ensure_config()
 	local path = "/etc/config/" .. SIM_CFG
 	if not fs.access(path) then
-		fs.writefile(path, "config main 'main'\n\toption simsel '0'\n\toption simauto '0'\n\toption simauto_down '4'\n\toption simauto_s0 '1'\n\toption simauto_s1 '1'\n\toption sim_gpio_s0 '0'\n\toption sim_gpio_s1 '1'\n\toption sim_qslot_s0 '1'\n\toption sim_qslot_s1 '1'\n")
+		fs.writefile(path, "config main 'main'\n\toption simsel '0'\n\toption simauto '0'\n\toption simauto_down '4'\n\toption simauto_s0 '1'\n\toption simauto_s1 '1'\n")
 	end
 	local uci = require("luci.model.uci").cursor()
 	if not uci:get(SIM_CFG, SIM_SEC) then
@@ -130,8 +130,6 @@ local function read_cfg(uci)
 	cfg.simauto_s1 = uci:get(SIM_CFG, SIM_SEC, "simauto_s1") or "1"
 	cfg.simauto_sig0 = uci:get(SIM_CFG, SIM_SEC, "simauto_sig0") or ""
 	cfg.simauto_sig1 = uci:get(SIM_CFG, SIM_SEC, "simauto_sig1") or ""
-	cfg.sim_gpio_s0 = uci:get(SIM_CFG, SIM_SEC, "sim_gpio_s0") or "0"
-	cfg.sim_gpio_s1 = uci:get(SIM_CFG, SIM_SEC, "sim_gpio_s1") or "1"
 	for _, n in ipairs({ "0", "1" }) do
 		cfg.simcfg[n] = {
 			roam = uci:get(SIM_CFG, SIM_SEC, "simcfg_roam_" .. n) or "",
@@ -160,7 +158,7 @@ function api_cell()
 	if code ~= 12 then
 		if code == 101 then return reply({ ok = false, state = "待核对" }) end
 		if code == 102 then return reply({ ok = false, state = "重试中" }) end
-		local states = { [0] = "无卡", [2] = "锁定", [3] = "锁定", [98] = "失效", [99] = "无卡", [100] = "异常", [103] = "读卡异常" }
+		local states = { [0] = "无卡", [2] = "锁定", [3] = "锁定", [98] = "失效", [99] = "无卡", [100] = "异常", [103] = "读卡异常", [104] = "待验卡号" }
 		return reply({ ok = false, slot = slot, state = states[code] })
 	end
 	reply({
@@ -178,12 +176,14 @@ end
 -- GET admin/modem/simslot_status
 function api_status()
 	http.header("Cache-Control", "no-store")
-	local out = util.exec(SIMSTAT .. " --cached 2>/dev/null") or ""
+	local live = http.formvalue("live") == "1" and not switching()
+	local out = util.exec(SIMSTAT .. (live and " --live" or " --cached") .. " 2>/dev/null") or ""
 	local stat = nil
 	if out:match("^%s*{") then
 		stat = json.parse(out)
 	end
 	if type(stat) ~= "table" then
+		if live then return reply_error("AT 端口忙，未获取新读数，请稍后再试") end
 		stat = { busy = 0, code = "", text = "等待读取模组状态", slot = "", slotval = "" }
 	end
 
@@ -242,18 +242,16 @@ function api_simset()
 		return
 	end
 
-	local uci = ensure_config()
-	local cur = norm_slot(uci:get(SIM_CFG, SIM_SEC, "simsel"))
 	local expected = http.formvalue("from")
-	if expected and expected ~= cur then
-		return reply_error("当前卡槽已变化，请刷新后重新选择")
+	if expected ~= "0" and expected ~= "1" then
+		return reply_error("请先通过 AT 查询当前卡槽")
 	end
-	if cur == slot and http.formvalue("retry") ~= "1" then
+	if expected == slot then
 		return reply_error("已经选择此卡槽，请刷新状态")
 	end
-
+	ensure_config()
 	-- 配置由持锁脚本在验证后提交。响应仅表示任务已受理。
-	local out = util.exec(SIMSWITCH .. " --start " .. slot .. " " .. cur .. " 2>/dev/null") or ""
+	local out = util.exec(SIMSWITCH .. " --start " .. slot .. " " .. expected .. " 2>/dev/null") or ""
 	local id = out:match("^(%d+%-%d+)%s*$")
 	if not id then return reply_error("已有切卡任务或启动失败，请刷新状态后重试") end
 	reply({ ok = true, id = id, target = slot })

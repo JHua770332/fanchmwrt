@@ -16,6 +16,7 @@ function index()
 end
 
 local function reply(tbl)
+	http.header("Cache-Control", "no-store")
 	http.prepare_content("application/json")
 	http.write(json.stringify(tbl))
 end
@@ -60,12 +61,10 @@ function api_set_config()
 		reply_error("运行模式无效")
 		return
 	end
-	if not on_temp or not off_temp then
+	if not on_temp or not off_temp or on_temp % 1 ~= 0 or off_temp % 1 ~= 0 then
 		reply_error("温度阈值无效")
 		return
 	end
-	on_temp = math.floor(on_temp + 0.5)
-	off_temp = math.floor(off_temp + 0.5)
 	if on_temp < 20 or on_temp > 110 then
 		reply_error("开启阈值必须在 20~110℃ 之间")
 		return
@@ -78,45 +77,68 @@ function api_set_config()
 		reply_error("开启阈值必须至少比关闭阈值高 1℃")
 		return
 	end
-	if not interval then
+	if not interval or interval % 1 ~= 0 then
 		reply_error("采样间隔无效")
 		return
 	end
-	interval = math.floor(interval + 0.5)
 	if interval < 2 or interval > 300 then
 		reply_error("采样间隔必须在 2~300 秒之间")
 		return
 	end
 
-	-- 配置文件不存在时先创建 (新版 uci 对不存在的配置文件直接 set 会失败)
-	local fs = require("nixio.fs")
-	if not fs.access("/etc/config/" .. CONFIG) then
-		fs.writefile("/etc/config/" .. CONFIG, "config fan 'main'\n")
+	local fs = require "nixio.fs"
+	local path = "/etc/config/" .. CONFIG
+	if not fs.access(path) and not fs.writefile(path, "config fan 'main'\n") then
+		return reply_error("无法创建温控配置")
 	end
-
 	local uci = require("luci.model.uci").cursor()
-	if not uci:get(CONFIG, SECTION) then
-		uci:set(CONFIG, SECTION, "fan")
+	local pending = uci:changes(CONFIG)
+	if type(pending) ~= "table" then return reply_error("无法检查待应用的温控设置") end
+	for _, edits in pairs(pending) do
+		if type(edits) ~= "table" or next(edits) then
+			return reply_error("还有未应用的温控设置，请先保存或撤销")
+		end
 	end
-	uci:set(CONFIG, SECTION, "enabled", enabled)
-	uci:set(CONFIG, SECTION, "mode", mode)
-	uci:set(CONFIG, SECTION, "on_temp", tostring(on_temp * 1000))
-	uci:set(CONFIG, SECTION, "off_temp", tostring(off_temp * 1000))
-	uci:set(CONFIG, SECTION, "interval", tostring(interval))
-	local ok, err = uci:commit(CONFIG)
-	if ok == false then
-		reply_error("保存配置失败: " .. tostring(err or ""))
-		return
+	local values = {
+		enabled = enabled, mode = mode, interval = tostring(interval),
+		on_temp = tostring(on_temp * 1000), off_temp = tostring(off_temp * 1000)
+	}
+	if not uci:get(CONFIG, SECTION) and not uci:set(CONFIG, SECTION, "fan") then
+		return reply_error("创建温控配置失败")
+	end
+	if not uci:tset(CONFIG, SECTION, values) or not uci:commit(CONFIG) then
+		uci:revert(CONFIG)
+		return reply_error("保存配置失败，请检查存储空间和权限")
 	end
 
-	-- 重启温控守护进程使新配置生效, 并立即同步应用一次
-	sys.call("/etc/init.d/zx7981pm-fan restart >/dev/null 2>&1")
-	util.exec(FANCTL .. " apply 2>/dev/null")
-
+	-- 让守护进程采用新的采样周期，立即应用，并核对实际读回的配置和输出。
+	local restarted = sys.call("/etc/init.d/zx7981pm-fan restart >/dev/null 2>&1") == 0
+	local applied = sys.call(FANCTL .. " apply >/dev/null 2>&1") == 0
+	fs.unlink("/tmp/zx7981pm-temp-fan.cache")
+	if not restarted then return reply_error("配置已保存，但温控服务重启失败") end
+	if not applied then return reply_error("配置已保存，但风扇控制失败，请检查 GPIO") end
 	local data = read_status()
-	if not data then
-		reply_error("配置已保存, 但读取风扇状态失败")
-		return
+	if enabled == "1" and data and data.daemon_running ~= 1 then
+		-- procd 重启后可能尚未写入 PID。
+		for i = 1, 5 do
+			require("nixio").nanosleep(0, 200000000)
+			data = read_status()
+			if data and data.daemon_running == 1 then break end
+		end
+	end
+	if not data then return reply_error("配置已保存，但读取风扇状态失败") end
+	for key, value in pairs(values) do
+		if tostring(data[key]) ~= value then
+			return reply_error("实际温控设置与提交内容不一致，请刷新状态后重试")
+		end
+	end
+	if enabled == "1" then
+		if data.daemon_running ~= 1 then return reply_error("配置已保存，但温控服务未运行") end
+		if (data.fan ~= 0 and data.fan ~= 1) or data.state_fan ~= data.fan
+			or (mode == "on" and data.fan ~= 1)
+			or (mode == "off" and data.fan ~= 0) or data.state_reason == "gpio_error" then
+			return reply_error("配置已保存，但未能确认风扇输出，请检查 GPIO")
+		end
 	end
 	reply({ code = 2000, data = data })
 end

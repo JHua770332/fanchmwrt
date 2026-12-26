@@ -47,21 +47,28 @@ fan_set_logic() {
 	local logic="$1"
 	[ -w "$FAN_GPIO" ] || return 1
 	if [ "$logic" = "1" ]; then
-		echo 0 > "$FAN_GPIO"
+		echo 0 > "$FAN_GPIO" || return 1
 	else
-		echo 1 > "$FAN_GPIO"
+		echo 1 > "$FAN_GPIO" || return 1
 	fi
+	[ "$(fan_get_logic)" = "$logic" ]
 }
 
-# 当前 sysfs 值 -> 逻辑 (1=转动)
+# 无法读取时返回失败，不能误报为停转。
 fan_get_logic() {
-	local v
-	v="$(cat "$FAN_GPIO" 2>/dev/null)" || { echo 0; return; }
-	if [ "$v" = "0" ]; then echo 1; else echo 0; fi
+	case "$(cat "$FAN_GPIO" 2>/dev/null)" in
+		0) echo 1 ;;
+		1) echo 0 ;;
+		*) return 1 ;;
+	esac
 }
 
 read_temp() {
-	cat "$TEMP_FILE" 2>/dev/null || echo 0
+	local temp
+	temp="$(cat "$TEMP_FILE" 2>/dev/null)" || return 1
+	case "$temp" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$temp" -gt 0 ] && [ "$temp" -le 150000 ] || return 1
+	printf '%s\n' "$temp"
 }
 
 cfg_get() {
@@ -104,14 +111,15 @@ STATE_FILE="/tmp/zx7981pm-fan.state"
 PID_FILE="/tmp/zx7981pm-fan.pid"
 state_write() {
 	local fan="$1" reason="$2"
-	printf 'fan=%s\nreason=%s\nupdated=%s\n' "$fan" "$reason" "$(date +%s)" > "$STATE_FILE" 2>/dev/null
+	printf 'fan=%s\nreason=%s\nupdated=%s\n' "$fan" "$reason" "$(date +%s)" > "$STATE_FILE.$$" 2>/dev/null &&
+		mv -f "$STATE_FILE.$$" "$STATE_FILE"
 }
 
 apply_once() {
 	normalize_config
 	local temp fan now reason
-	temp="$(read_temp)"
-	now="$(fan_get_logic)"
+	temp="$(read_temp)" || temp=null
+	now="$(fan_get_logic)" || now=null
 
 	if [ "$ENABLED" != "1" ]; then
 		# 智能温控关闭: 不改变当前 GPIO, 仅记录
@@ -127,7 +135,10 @@ apply_once() {
 		fan=0; reason="manual_off"
 		;;
 	auto)
-		if [ "$now" = "1" ]; then
+		if [ "$temp" = null ]; then
+			# 传感器读数丢失不能当成降温，自动模式先保持散热。
+			fan=1; reason="sensor_error"
+		elif [ "$now" = "1" ]; then
 			# 当前转动: 温度降到 <= off_temp 才停
 			if [ "$temp" -le "$OFF_TEMP" ]; then fan=0; reason="auto_off"; else fan=1; reason="auto_keep_on"; fi
 		else
@@ -137,8 +148,15 @@ apply_once() {
 		;;
 	esac
 
+	if [ "$now" = null ]; then
+		state_write null "gpio_error"
+		return 1
+	fi
 	if [ "$fan" != "$now" ]; then
-		fan_set_logic "$fan"
+		if ! fan_set_logic "$fan"; then
+			state_write "$(fan_get_logic || echo null)" "gpio_error"
+			return 1
+		fi
 		if [ "$fan" = "1" ]; then
 			log "fan ON  (temp=${temp}mC, mode=${MODE}, reason=${reason})"
 		else
@@ -161,13 +179,18 @@ daemon_loop() {
 
 print_status() {
 	normalize_config
-	local temp fan now
-	temp="$(read_temp)"
-	now="$(fan_get_logic)"
-	local st_fan="" st_reason="" st_updated=""
+	local temp now
+	temp="$(read_temp)" || temp=null
+	now="$(fan_get_logic)" || now=null
+	local st_fan="" st_reason="" st_updated="" key value
 	if [ -f "$STATE_FILE" ]; then
-		. "$STATE_FILE" 2>/dev/null
-		st_fan="${fan:-}"; st_reason="${reason:-}"; st_updated="${updated:-}"
+		while IFS='=' read -r key value; do
+			case "$key" in
+				fan) case "$value" in 0|1|null) st_fan=$value ;; esac ;;
+				reason) case "$value" in *[!a-z_]*) ;; *) st_reason=$value ;; esac ;;
+				updated) case "$value" in *[!0-9]*) ;; *) st_updated=$value ;; esac ;;
+			esac
+		done < "$STATE_FILE"
 	fi
 	# daemon 是否在运行 (优先按 PID 文件判断, 避免 pidof 对脚本名匹配不可靠)
 	local pid="" running=0
@@ -176,9 +199,10 @@ print_status() {
 	pids="$pids $(pidof zx7981pm-fanctl 2>/dev/null)"
 	for p in $pids; do
 		case "$p" in ''|*[!0-9]*) continue ;; esac
-		if [ -d "/proc/$p" ] && grep -q "daemon" "/proc/$p/cmdline" 2>/dev/null; then
-			pid="$p"; running=1; break
-		fi
+		[ -r "/proc/$p/cmdline" ] || continue
+		case "$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)" in
+			*"zx7981pm-fanctl daemon "*) pid="$p"; running=1; break ;;
+		esac
 	done
 	cat <<-EOF
 	{"enabled":${ENABLED},"mode":"${MODE}","on_temp":${ON_TEMP},"off_temp":${OFF_TEMP},"interval":${INTERVAL},"temp":${temp},"fan":${now},"state_fan":${st_fan:-$now},"state_reason":"${st_reason}","state_updated":${st_updated:-0},"daemon_running":${running},"daemon_pid":"${pid}"}
@@ -196,10 +220,10 @@ case "$1" in
 		print_status
 		;;
 	on)
-		fan_set_logic 1; state_write 1 "manual_on"; log "fan ON (manual)"
+		fan_set_logic 1 || exit 1; state_write 1 "manual_on"; log "fan ON (manual)"
 		;;
 	off)
-		fan_set_logic 0; state_write 0 "manual_off"; log "fan OFF (manual)"
+		fan_set_logic 0 || exit 1; state_write 0 "manual_off"; log "fan OFF (manual)"
 		;;
 	*)
 		echo "Usage: $0 {daemon|apply|status|on|off}" >&2

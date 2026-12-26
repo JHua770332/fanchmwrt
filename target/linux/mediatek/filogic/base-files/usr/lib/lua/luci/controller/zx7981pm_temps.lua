@@ -251,7 +251,7 @@ local function fan_out(d)
 	return {
 		enabled  = i(d.enabled),
 		mode     = tostring(d.mode or ""),
-		fan      = i(d.fan),
+		fan      = d.fan == nil and -1 or i(d.fan),
 		daemon   = i(d.daemon_running),
 		on_temp  = tonumber(d.on_temp) or -1,
 		off_temp = tonumber(d.off_temp) or -1,

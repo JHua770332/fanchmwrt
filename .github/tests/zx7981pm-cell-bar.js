@@ -126,3 +126,4 @@ test().catch(err => { console.error(err); process.exitCode = 1; });
 
 require('./zx7981pm-simslot.js');
 require('./zx7981pm-theme.js');
+require('./zx7981pm-fan.js');

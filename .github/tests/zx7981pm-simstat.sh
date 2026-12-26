@@ -150,3 +150,4 @@ echo 'SIM status cache and serving cells OK'
 
 python3 .github/tests/zx7981pm-simswitch.py
 sh .github/tests/zx7981pm-theme.sh
+sh .github/tests/zx7981pm-fan.sh

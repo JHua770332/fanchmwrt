@@ -117,3 +117,4 @@ assert(not response.ok and response.error:find("至少"))
 print("SIM switch receipt, stale requests, interrupted workers and conflicting settings OK")
 
 dofile(".github/tests/zx7981pm-theme.lua")
+dofile(".github/tests/zx7981pm-fan.lua")

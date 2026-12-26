@@ -2309,7 +2309,9 @@
         if (fan && typeof fan === 'object') {
             var fm = String(fan.mode || '');
             var mz = fm === 'auto' ? _JttFanAuto : (fm === 'on' ? '常开' : (fm === 'off' ? _JttFanOff : (fm || '--')));
-            var st = fan.fan ? '运行中' : '停止';
+            if (fan.enabled === 0) mz = '已暂停控制';
+            else if (fan.daemon === 0) mz = '服务未运行';
+            var st = fan.fan === 1 ? '已开启' : (fan.fan === 0 ? '已停止' : '输出未知');
             f = '<div class="gp-f">风扇 ' + jhwrtEsc(mz) + ' \u00B7 ' + h(st) + '</div>';
         }
         function h(x) { return jhwrtEsc(x); }

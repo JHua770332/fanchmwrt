@@ -1,271 +1,332 @@
 <%+header%>
 <% local json = require "luci.jsonc" %>
-<link rel="stylesheet" href="<%=resource%>/css/common.css?v=1.0">
-<script src="<%=resource%>/jquery-3.7.1.min.js?v=1.0"></script>
-<script src="<%=resource%>/common.js?v=1.0"></script>
 <style>
-.fan-state { display:flex; align-items:center; gap:8px; }
-.fan-dot { width:8px; height:8px; border-radius:50%; background:#9ca3af; }
-.fan-dot.on { background:#22c55e; }
-.fan-dot.off { background:#9ca3af; }
-.fan-value { font-variant-numeric:tabular-nums; }
-.fan-temp { font-size:22px; font-weight:600; font-variant-numeric:tabular-nums; }
-.fan-desc { margin:0 0 16px; line-height:1.7; }
-.fan-divider { border:none; border-top:1px solid rgba(128,128,128,.25); margin:16px 0; }
-.fan-sub { font-size:14px; font-weight:600; margin:0 0 12px; }
-.fan-hint { color:#6b7280; font-size:12px; margin-top:-6px; margin-bottom:12px; }
-[data-darkmode="true"] .fan-hint { color:silver; }
-.switch input:disabled + .slider { opacity:.55; cursor:not-allowed; }
-.fan-actions { display:flex; justify-content:flex-end; gap:8px; }
-.fan-field-error { color:#f87171; font-size:12px; margin-top:4px; display:none; }
+#fan-page {
+  --accent:var(--fwx-tint-text,#225db8); --ink:#172b45; --muted:#53657d; --line:rgba(103,127,161,.23);
+  --soft:rgba(124,146,176,.1); --tint:hsla(var(--fwx-hue,215),78%,55%,.09); --paper:#fff;
+  --okay:#08785b; --warn:#a0490a; --error:#b72e42;
+  margin:0 auto; padding:16px 6px 28px; max-width:880px; color:var(--ink);
+  font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
+}
+[data-darkmode="true"] #fan-page {
+  --accent:var(--fwx-tint-text,#9bc6ff); --ink:#f0f5ff; --muted:#b7c4d6; --line:rgba(187,211,242,.21);
+  --tint:hsla(var(--fwx-hue,215),78%,62%,.16); --paper:#232d3b; --okay:#5ce5be; --warn:#ffd184; --error:#ff9dab;
+}
+#fan-page, #fan-page * { box-sizing:border-box; }
+#fan-page [hidden] { display:none!important; }
+#fan-page .fan-row { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+#fan-page .fan-title { font-size:24px; font-weight:700; }
+#fan-page .fan-panel { max-width:none; margin:14px 0 0; padding:22px; border:1px solid var(--line); border-radius:19px; background:var(--paper); box-shadow:0 5px 18px #172b4510; }
+#fan-page .fan-label { display:block; font-size:16px; font-weight:600; color:var(--ink); }
+#fan-page .fan-note { font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
+#fan-page .fan-live { background:linear-gradient(125deg,var(--tint),transparent),var(--paper); }
+#fan-page .fan-stats { display:grid; grid-template-columns:1.15fr 1fr 1fr; align-items:center; gap:18px; }
+#fan-page .fan-stat { min-width:0; }
+#fan-page .fan-stat + .fan-stat { padding-left:22px; border-left:1px solid var(--line); }
+#fan-page .fan-value { font-size:22px; font-weight:650; font-variant-numeric:tabular-nums; }
+#fan-page #fan-temp { font-size:32px; line-height:1.2; }
+#fan-page .fan-rotor { display:flex; align-items:center; gap:15px; }
+#fan-page #fan-icon { width:62px; height:62px; flex-shrink:0; padding:11px; border-radius:50%; color:var(--muted); background:var(--soft); box-shadow:inset 0 1px 2px #ffffff55; }
+#fan-page #fan-icon[data-on="true"] { color:var(--okay); background:rgba(20,184,134,.13); }
+@media (prefers-reduced-motion:no-preference) {
+  #fan-page #fan-icon[data-on="true"] { animation:fwx-fan-spin 2.5s linear infinite; }
+}
+@keyframes fwx-fan-spin { to { transform:rotate(360deg); } }
+#fan-page .fan-track { position:relative; height:8px; margin:22px 0 10px; border-radius:9px; background:linear-gradient(90deg,#42b3eb,#3cc9ac 36%,#f7b452 64%,#e65c54); }
+#fan-page #fan-marker { position:absolute; left:0; top:50%; width:16px; height:16px; transform:translate(-50%,-50%); border-radius:50%; background:var(--ink); border:3px solid var(--paper); box-shadow:0 1px 5px #10223855; }
+#fan-page [data-tone="ok"] { color:var(--okay); }
+#fan-page [data-tone="warning"] { color:var(--warn); }
+#fan-page [data-tone="error"] { color:var(--error); }
+#fan-page button { margin:0; padding:0 16px; height:38px; min-width:0; width:auto; color:var(--ink); font:inherit; text-shadow:none; background:var(--soft); border:1px solid var(--line); border-radius:12px; cursor:pointer; }
+#fan-page button:enabled:hover { border-color:var(--accent); }
+#fan-page button:disabled, #fan-page input:disabled { opacity:.55; cursor:default; }
+#fan-page :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+#fan-page .fan-link { background:transparent; border-color:transparent; color:var(--accent); padding:0 6px; font-size:13px; }
+#fan-page #fan-save { background:hsl(var(--fwx-hue,215),71%,25%); color:white; font-weight:600; }
+[data-fwx-style] #fan-page button:not(.fan-choice):not(.fan-link) { border-radius:99px; box-shadow:var(--fwx-glass-shadow); -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px); }
+[data-fwx-style] #fan-page #fan-save { background:linear-gradient(#ffffff19,transparent),hsla(var(--fwx-hue,215),78%,21%,.9); }
+#fan-page .fan-switch { margin:0; position:relative; display:block; width:50px; height:30px; flex-shrink:0; }
+#fan-page #fan-enabled { appearance:none; -webkit-appearance:none; margin:0; padding:0; width:50px; height:30px; min-width:0; max-width:none; border:0; border-radius:40px; background:#8290a2; cursor:pointer; }
+#fan-page #fan-enabled::before, #fan-page #fan-enabled::after { content:none; display:none; }
+#fan-page #fan-enabled:checked { background:#05966b; }
+#fan-page .fan-knob { position:absolute; left:3px; top:3px; width:24px; height:24px; border-radius:50%; background:white; box-shadow:0 1px 4px #00102b40; pointer-events:none; }
+#fan-page #fan-enabled:checked + .fan-knob { transform:translateX(20px); }
+#fan-page .fan-options { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:18px 0; }
+#fan-page .fan-choice { height:auto; min-height:78px; padding:12px 16px; text-align:left; white-space:normal; border-radius:15px; }
+#fan-page .fan-choice[aria-pressed="true"] { background:var(--tint); border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
+#fan-page .fan-choice[aria-pressed="true"] .fan-label { color:var(--accent); }
+#fan-page .fan-choice[aria-pressed="true"] .fan-label::after { content:"✓"; float:right; }
+#fan-page .fan-fields { border-top:1px solid var(--line); padding-top:16px; margin-bottom:12px; }
+#fan-page .fan-fields label { margin:0; display:block; width:auto; float:none; color:var(--muted); font:inherit; text-align:left; }
+#fan-page .fan-number { display:flex; align-items:center; gap:6px; margin-top:7px; border-radius:13px; border:1px solid var(--line); background:var(--soft); padding:0 12px; }
+#fan-page .fan-number input { background:transparent; border:0; color:var(--ink); padding:0; margin:0; min-width:0; width:100%; height:42px; font-family:inherit; font-size:18px; font-weight:600; box-shadow:none; }
+#fan-page .fan-number input[aria-invalid="true"] { color:var(--error); }
+#fan-page .fan-number:focus-within { border-color:var(--accent); }
+#fan-page .fan-buttons { border-top:1px solid var(--line); margin-top:18px; padding-top:16px; }
+#fan-page #fan-tip { flex:1 1 180px; }
+#fan-page #fan-alert:not(:empty) { margin-top:10px; }
+@media (max-width:870px) {
+  #fan-page .fan-panel { padding:16px; }
+  #fan-page .fan-stats { gap:10px; }
+  #fan-page .fan-stat + .fan-stat { padding-left:12px; }
+  #fan-page .fan-choice { padding:10px; }
+  #fan-page .fan-options { gap:8px; }
+  #fan-page #fan-icon { width:48px; height:48px; padding:8px; }
+  #fan-page .fan-value { font-size:19px; }
+  #fan-page #fan-temp { font-size:25px; }
+}
+@media (max-width:580px) {
+  #fan-page { padding:4px 0 18px; }
+  #fan-page .fan-title { font-size:21px; }
+  #fan-page .fan-panel { padding:13px; }
+  #fan-page .fan-stats { grid-template-columns:1fr 1fr; }
+  #fan-page .fan-rotor { grid-column:1/-1; }
+  #fan-page .fan-stat:nth-child(2) { padding-left:0; border:0; }
+  #fan-page .fan-options { grid-template-columns:1fr; margin:14px 0; }
+  #fan-page .fan-choice { min-height:0; padding:10px 12px; }
+  #fan-page .fan-choice .fan-label { font-size:14px; }
+  #fan-page .fan-fields label { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  #fan-page .fan-number { width:48%; margin:0; }
+  #fan-page .fan-number input { height:36px; }
+  #fan-page #fan-tip { flex-basis:100%; }
+  #fan-page .fan-buttons { justify-content:flex-end; gap:6px; }
+  #fan-page .fan-buttons button { padding:0 9px; font-size:13px; }
+  #fan-page #fan-default { padding:0; margin-right:auto; }
+}
 </style>
-
-<div class="fwx-form-card">
-  <div class="form-title">风扇与智能温控</div>
-  <div class="form-desc fan-desc">实时查看 CPU 温度与散热风扇状态，并设置智能温控策略：温度达到开启阈值时自动开启风扇，降至关闭阈值时自动停止，避免频繁启停。</div>
-
-  <div class="form-row">
-    <span class="form-label">CPU 温度</span>
-    <span class="fan-temp" id="fan-temp">--</span>
+<section id="fan-page" aria-label="风扇温控">
+  <div class="fan-row">
+    <div class="fan-title" role="heading" aria-level="2">风扇温控</div>
+    <button type="button" class="fan-link" id="fan-refresh">刷新状态</button>
   </div>
-  <div class="form-row">
-    <span class="form-label">风扇状态</span>
-    <div class="fan-state" role="status">
-      <span class="fan-dot" id="fan-dot" aria-hidden="true"></span>
-      <span id="fan-state-text">--</span>
+  <div class="fwx-form-card fan-panel fan-live">
+    <div class="fan-stats">
+      <div class="fan-stat fan-rotor">
+        <svg id="fan-icon" aria-hidden="true" viewBox="0 0 40 40" fill="currentColor">
+          <path id="fan-blade" d="M18 16C11 7 18 1 29 4C35 6 34 12 29 13C25 14 23 15 22 17Z"/>
+          <use href="#fan-blade" transform="rotate(90 20 20)"/><use href="#fan-blade" transform="rotate(180 20 20)"/>
+          <use href="#fan-blade" transform="rotate(270 20 20)"/><circle cx="20" cy="20" r="3.5"/>
+        </svg>
+        <div><div class="fan-note">CPU 温度</div><div class="fan-value" id="fan-temp">--</div></div>
+      </div>
+      <div class="fan-stat"><div class="fan-note">风扇输出</div><div class="fan-value" id="fan-state">--</div></div>
+      <div class="fan-stat"><div class="fan-note">当前策略</div><div class="fan-value" id="fan-current">--</div></div>
+    </div>
+    <div class="fan-track" aria-hidden="true"><span id="fan-marker" hidden></span></div>
+    <div class="fan-row fan-note"><span id="fan-reason">正在读取温度…</span><span id="fan-daemon"></span></div>
+    <div class="fan-note" id="fan-alert" data-tone="warning" role="status"></div>
+  </div>
+  <div class="fwx-form-card fan-panel">
+    <div class="fan-row">
+      <label class="fan-label" for="fan-enabled">启用风扇控制</label>
+      <label class="fan-switch">
+        <input type="checkbox" role="switch" id="fan-enabled" aria-label="启用风扇控制" disabled>
+        <span class="fan-knob"></span>
+      </label>
+    </div>
+    <div class="fan-note" id="fan-hint">关闭控制后会保持当前输出。如需停止风扇，请选择常关。</div>
+    <div class="fan-options" role="group" aria-label="运行模式">
+      <button type="button" class="fan-choice" data-mode="auto" disabled><span class="fan-label">智能温控</span><span class="fan-note">按 CPU 温度启停</span></button>
+      <button type="button" class="fan-choice" data-mode="on" disabled><span class="fan-label">常开</span><span class="fan-note">持续散热</span></button>
+      <button type="button" class="fan-choice" data-mode="off" disabled><span class="fan-label">常关</span><span class="fan-note">停止风扇，注意温度</span></button>
+    </div>
+    <div class="fan-options fan-fields">
+      <label>开启温度<span class="fan-number"><input id="fan-on" type="number" min="20" max="110" step="1" required disabled>℃</span></label>
+      <label>关闭温度<span class="fan-number"><input id="fan-off" type="number" min="0" max="109" step="1" required disabled>℃</span></label>
+      <label>采样间隔<span class="fan-number"><input id="fan-interval" type="number" min="2" max="300" step="1" required disabled>秒</span></label>
+    </div>
+    <div id="fan-summary" class="fan-note"></div>
+    <div class="fan-row fan-buttons">
+      <span class="fan-note" id="fan-tip" role="status" aria-live="polite"></span>
+      <button type="button" class="fan-link" id="fan-default" disabled>恢复默认</button>
+      <button type="button" id="fan-undo" disabled>撤销</button>
+      <button type="button" id="fan-save" disabled>保存并应用</button>
     </div>
   </div>
-  <div class="form-row">
-    <span class="form-label">当前模式</span>
-    <span class="fan-value" id="fan-mode-text">--</span>
-  </div>
-  <div class="form-row">
-    <span class="form-label">温控守护进程</span>
-    <span class="fan-value" id="fan-daemon-text">--</span>
-  </div>
-  <div class="form-row">
-    <span class="form-label">最近动作</span>
-    <span class="fan-value" id="fan-reason-text">--</span>
-  </div>
-</div>
-
-<div class="fwx-form-card">
-  <div class="fan-sub">温控设置</div>
-
-  <div class="form-row">
-    <label class="form-label" for="fan-enabled">智能温控</label>
-    <label class="switch">
-      <input type="checkbox" id="fan-enabled">
-      <span class="slider"></span>
-    </label>
-  </div>
-  <div class="fan-hint">关闭后温控守护不再自动控制风扇（风扇保持当前状态）；开启后按下面的策略自动控制。</div>
-
-  <div class="form-row">
-    <label class="form-label" for="fan-mode">运行模式</label>
-    <div style="flex:1">
-      <select id="fan-mode" class="input-short">
-        <option value="auto">智能温控（按温度自动开关）</option>
-        <option value="on">常开（风扇持续转动）</option>
-        <option value="off">常关（风扇停止转动）</option>
-      </select>
-    </div>
-  </div>
-
-  <div class="form-row">
-    <label class="form-label" for="fan-on-temp">开启阈值 (℃)</label>
-    <div style="flex:1">
-      <input id="fan-on-temp" type="number" min="20" max="110" step="1" class="input-short">
-      <div class="fan-field-error" id="fan-on-temp-error"></div>
-    </div>
-  </div>
-  <div class="fan-hint">CPU 温度达到或超过该温度时开启风扇（默认 55℃）。</div>
-
-  <div class="form-row">
-    <label class="form-label" for="fan-off-temp">关闭阈值 (℃)</label>
-    <div style="flex:1">
-      <input id="fan-off-temp" type="number" min="0" max="109" step="1" class="input-short">
-      <div class="fan-field-error" id="fan-off-temp-error"></div>
-    </div>
-  </div>
-  <div class="fan-hint">CPU 温度降到或低于该温度时关闭风扇（默认 45℃），必须比开启阈值至少低 1℃。</div>
-
-  <div class="form-row">
-    <label class="form-label" for="fan-interval">采样间隔 (秒)</label>
-    <div style="flex:1">
-      <input id="fan-interval" type="number" min="2" max="300" step="1" class="input-short">
-      <div class="fan-field-error" id="fan-interval-error"></div>
-    </div>
-  </div>
-  <div class="fan-hint">温控守护读取温度的时间间隔（2~300 秒，默认 5 秒）。</div>
-
-  <hr class="fan-divider">
-
-  <div class="form-row fan-actions">
-    <button class="btn btn-secondary" id="fan-refresh" type="button">刷新</button>
-    <button class="btn" id="fan-save" type="button">保存设置</button>
-  </div>
-  <div class="status-tip" id="fan-tip"></div>
-</div>
-
+</section>
 <script>
 (function() {
-  var status_url = '<%=url("admin/fwx_advance/fan_status")%>';
-  var config_url = '<%=url("admin/fwx_advance/fan_config")%>';
-  var token = <%=json.stringify(luci.dispatcher.context.authtoken or "")%>;
-  var timer = null;
-  var request = null;
-  var saving = false;
-  var loaded = false;
-  var active = true;
-
-  var REASONS = {
-    auto_on: '温度达到开启阈值，自动开启',
-    auto_off: '温度降至关闭阈值，自动关闭',
-    auto_keep_on: '温度高于关闭阈值，保持转动',
-    auto_keep_off: '温度低于开启阈值，保持停转',
-    manual_on: '手动常开',
-    manual_off: '手动常关',
-    disabled: '智能温控已关闭'
+  'use strict';
+  const get = id => document.getElementById('fan-' + id);
+  const enabled = get('enabled'), on = get('on'), off = get('off'), interval = get('interval');
+  const choices = document.querySelectorAll('#fan-page [data-mode]');
+  const modes = {auto:'智能温控', on:'常开', off:'常关'};
+  const reasons = {
+    auto_on:'达到开启温度，已开启风扇', auto_off:'降至关闭温度，已停止风扇',
+    auto_keep_on:'尚未降至关闭温度，保持开启', auto_keep_off:'尚未达到开启温度，保持关闭',
+    manual_on:'持续开启风扇', manual_off:'已停止风扇，请留意温度', disabled:'已暂停控制，保持原输出',
+    sensor_error:'温度读取异常，已请求开启风扇', gpio_error:'风扇输出异常，请检查 GPIO'
   };
-  var MODES = { auto: '智能温控', on: '常开', off: '常关' };
-
-  function message(text, ok) {
-    showCommonModal(text, ok ? 1500 : 2500, ok ? 'success' : 'error');
+  const defaults = {enabled:'1', mode:'auto', on_temp:'55', off_temp:'45', interval:'5'};
+  let mode, latest, dirty = false, saving = false, active = true, timer, reading;
+  function tip(text, tone) {
+    get('tip').textContent = text;
+    get('tip').dataset.tone = tone || '';
   }
-
-  function tempText(milli) {
-    var n = Number(milli);
-    if (!isFinite(n) || n <= 0) return '--';
-    return (n / 1000).toFixed(1) + ' ℃';
+  function config(data) {
+    return {enabled:String(data.enabled), mode:data.mode, on_temp:String(Math.round(data.on_temp / 1000)),
+      off_temp:String(Math.round(data.off_temp / 1000)), interval:String(data.interval)};
   }
-
-  function render(data) {
-    loaded = true;
-    var fanOn = data.fan === 1;
-    $('#fan-temp').text(tempText(data.temp));
-    $('#fan-state-text').text(fanOn ? '转动' : '停转');
-    $('#fan-dot').removeClass('on off').addClass(fanOn ? 'on' : 'off');
-    var modeText = MODES[data.mode] || data.mode || '--';
-    if (data.enabled !== 1) modeText += '（智能温控已关闭）';
-    $('#fan-mode-text').text(modeText);
-    $('#fan-daemon-text').text(data.daemon_running === 1 ? '运行中' : '未运行');
-    $('#fan-reason-text').text(REASONS[data.state_reason] || data.state_reason || '--');
-    if (!saving) {
-      $('#fan-enabled').prop('checked', data.enabled === 1);
-      $('#fan-mode').val(data.mode || 'auto');
-      $('#fan-on-temp').val(Math.round(Number(data.on_temp) / 1000));
-      $('#fan-off-temp').val(Math.round(Number(data.off_temp) / 1000));
-      $('#fan-interval').val(data.interval);
+  function draft() {
+    return {enabled:enabled.checked ? '1' : '0', mode, on_temp:on.value, off_temp:off.value, interval:interval.value};
+  }
+  function matches(a, b) {
+    return Object.keys(defaults).every(k => a[k] === b[k]);
+  }
+  function live(data) {
+    const measured = Number.isFinite(data.temp) && data.temp > 0;
+    const running = data.fan === 1;
+    get('temp').textContent = measured ? (data.temp / 1000).toFixed(1) + ' ℃' : '--';
+    get('marker').hidden = !measured;
+    if (measured) get('marker').style.left = Math.min(100, Math.max(0, (data.temp / 1000 - 20) / 0.9)) + '%';
+    get('state').textContent = running ? '已开启' : data.fan === 0 ? '已停止' : '未知';
+    get('state').dataset.tone = running ? 'ok' : '';
+    get('icon').dataset.on = String(running);
+    get('current').textContent = data.enabled !== 1 ? '已暂停' : modes[data.mode];
+    get('daemon').textContent = data.daemon_running === 1 ? '温控服务正常' : '温控服务未运行';
+    get('daemon').dataset.tone = data.daemon_running === 1 ? 'ok' : 'warning';
+    get('reason').textContent = reasons[data.state_reason] || '等待温控采样';
+    get('alert').textContent = data.fan !== 0 && !running ? '无法读取风扇输出，请检查 GPIO' :
+      !measured ? 'CPU 温度暂不可用' : '';
+  }
+  function validate() {
+    for (const el of [on, off, interval]) el.setAttribute('aria-invalid','false');
+    for (const [el, name, min, max] of [[on,'开启温度',20,110],[off,'关闭温度',0,109],[interval,'采样间隔',2,300]]) {
+      if (el.value === '' || !Number.isInteger(Number(el.value)) || Number(el.value) < min || Number(el.value) > max) {
+        el.setAttribute('aria-invalid','true');
+        return name + '须为 ' + min + '–' + max + ' 的整数';
+      }
     }
+    if (Number(on.value) <= Number(off.value)) {
+      on.setAttribute('aria-invalid','true');
+      return '开启温度必须比关闭温度至少高 1 ℃';
+    }
+    return '';
   }
-
-  function schedule_refresh() {
+  function controls() {
+    const locked = !latest || saving;
+    const error = latest ? validate() : '';
+    const auto = enabled.checked && mode === 'auto';
+    enabled.disabled = get('default').disabled = locked;
+    choices.forEach(b => {
+      b.disabled = locked || !enabled.checked;
+      b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+    });
+    on.disabled = off.disabled = locked || (!auto && !error);
+    interval.disabled = locked || (!enabled.checked && !error);
+    get('refresh').disabled = saving || !!reading;
+    get('undo').disabled = locked || !dirty;
+    get('save').disabled = locked || !dirty || !!error;
+    get('save').textContent = saving ? '保存中…' : '保存并应用';
+    get('summary').dataset.tone = error ? 'error' : '';
+    get('summary').textContent = error || (!latest ? '' : auto ?
+      '达到 ' + on.value + ' ℃ 开启，降至 ' + off.value + ' ℃ 停止。两者之间保持原状态。' :
+      '温度阈值仅在智能温控模式下使用。');
+  }
+  function fill(values) {
+    enabled.checked = values.enabled === '1';
+    mode = values.mode;
+    on.value = values.on_temp;
+    off.value = values.off_temp;
+    interval.value = values.interval;
+  }
+  function changed() {
+    if (!latest || saving) return;
+    dirty = !matches(draft(), latest);
+    controls();
+    tip(dirty ? '有未保存的修改' : '', dirty ? 'warning' : '');
+  }
+  function schedule() {
     clearTimeout(timer);
     if (active && !saving) timer = setTimeout(refresh, 3000);
   }
-
-  function refresh() {
-    if (!active || saving) return;
-    $('#fan-tip').text('加载中...');
-    request = $.ajax({ url: status_url, dataType: 'json', cache: false, timeout: 10000 })
-      .done(function(resp) {
-        if (resp && resp.code === 2000 && resp.data) {
-          render(resp.data);
-          $('#fan-tip').text('');
-        } else {
-          $('#fan-tip').text('读取状态失败');
-        }
-      }).fail(function(xhr, status) {
-        if (status !== 'abort') $('#fan-tip').text('读取状态失败');
-      }).always(function() { request = null; schedule_refresh(); });
-  }
-
-  function showFieldError(id, msg) {
-    $('#' + id + '-error').text(msg).show();
-    $('#' + id).css('border-color', '#f87171');
-  }
-
-  function clearFieldError(id) {
-    $('#' + id + '-error').hide();
-    $('#' + id).css('border-color', '');
-  }
-
-  function validate() {
-    var ok = true;
-    var onTemp = Number($('#fan-on-temp').val());
-    var offTemp = Number($('#fan-off-temp').val());
-    var interval = Number($('#fan-interval').val());
-    clearFieldError('fan-on-temp'); clearFieldError('fan-off-temp'); clearFieldError('fan-interval');
-    if (!isFinite(onTemp) || Math.floor(onTemp) !== onTemp || onTemp < 20 || onTemp > 110) {
-      showFieldError('fan-on-temp', '开启阈值必须是 20~110 的整数'); ok = false;
+  async function request(url, controller, body) {
+    const timeout = setTimeout(() => controller.abort(), body ? 20000 : 10000);
+    try {
+      const response = await fetch(url, {method:body ? 'POST' : 'GET', body, cache:'no-store', signal:controller.signal});
+      if (!response.ok) throw new Error('请求失败，请检查登录状态');
+      const result = await response.json();
+      if (result.code !== 2000 || !result.data) throw new Error(result.message || '温控服务响应异常');
+      const d = result.data;
+      if (![0,1].includes(d.enabled) || !Object.prototype.hasOwnProperty.call(modes, d.mode) ||
+          ![d.on_temp, d.off_temp, d.interval].every(Number.isFinite)) throw new Error('温控设置读取不完整');
+      return d;
+    } finally {
+      clearTimeout(timeout);
     }
-    if (!isFinite(offTemp) || Math.floor(offTemp) !== offTemp || offTemp < 0 || offTemp > 109) {
-      showFieldError('fan-off-temp', '关闭阈值必须是 0~109 的整数'); ok = false;
-    }
-    if (ok && onTemp < offTemp + 1) {
-      showFieldError('fan-on-temp', '开启阈值必须至少比关闭阈值高 1℃'); ok = false;
-    }
-    if (!isFinite(interval) || Math.floor(interval) !== interval || interval < 2 || interval > 300) {
-      showFieldError('fan-interval', '采样间隔必须是 2~300 的整数'); ok = false;
-    }
-    return ok;
   }
-
-  function save() {
-    if (saving || !loaded) return;
-    if (!validate()) return;
+  async function refresh() {
+    if (!active || saving || reading) return;
+    clearTimeout(timer);
+    const controller = reading = new AbortController();
+    controls();
+    try {
+      const data = await request('<%=url("admin/fwx_advance/fan_status")%>', controller);
+      if (reading !== controller || !active) return;
+      // 轮询只更新运行状态。编辑后，只有明确撤销或保存确认才能回填表单。
+      const next = config(data);
+      if (!dirty && (!latest || !matches(next, latest))) {
+        if (latest) tip('温控配置已更新');
+        fill(next);
+      }
+      latest = next;
+      live(data);
+    } catch (e) {
+      if (reading === controller) get('alert').textContent = '状态更新失败，显示的是上次读数，稍后自动重试。';
+    } finally {
+      if (reading === controller) {
+        reading = null;
+        controls();
+        schedule();
+      }
+    }
+  }
+  function stopReading() {
+    clearTimeout(timer);
+    const old = reading;
+    reading = null;
+    if (old) old.abort();
+  }
+  async function save() {
+    if (saving || !dirty || !latest || validate()) return;
+    const values = draft();
+    for (const key of ['on_temp','off_temp','interval']) values[key] = String(Number(values[key]));
     saving = true;
-    clearTimeout(timer);
-    if (request) request.abort();
-    $('#fan-save').prop('disabled', true);
-    $('#fan-tip').text('保存中...');
-    $.ajax({
-      url: config_url,
-      type: 'POST',
-      dataType: 'json',
-      timeout: 20000,
-      data: {
-        enabled: $('#fan-enabled').prop('checked') ? '1' : '0',
-        mode: $('#fan-mode').val(),
-        on_temp: String($('#fan-on-temp').val()),
-        off_temp: String($('#fan-off-temp').val()),
-        interval: String($('#fan-interval').val()),
-        token: token
-      }
-    }).done(function(resp) {
-      if (resp && resp.code === 2000 && resp.data) {
-        saving = false;
-        render(resp.data);
-        $('#fan-tip').text('');
-        message('保存成功', true);
-      } else {
-        saving = false;
-        $('#fan-tip').text('');
-        message((resp && resp.message) || '保存失败', false);
-      }
-    }).fail(function(xhr) {
+    stopReading();
+    controls();
+    tip('正在核对温控设置…');
+    try {
+      const body = new URLSearchParams(values);
+      body.set('token', <%=json.stringify(luci.dispatcher.context.authtoken or "")%>);
+      const data = await request('<%=url("admin/fwx_advance/fan_config")%>', new AbortController(), body);
+      latest = config(data);
+      live(data);
+      if (!matches(values, latest)) throw new Error('读回的设置不一致，请重试');
+      dirty = false;
+      fill(latest);
+      tip('设置已保存并生效', 'ok');
+    } catch (e) {
+      tip(e.name === 'AbortError' ? '保存超时，请核对当前策略后重试' :
+        e.name === 'Error' ? e.message : '无法确认保存结果，请重试', 'error');
+    } finally {
       saving = false;
-      $('#fan-tip').text('');
-      message((xhr.responseJSON && xhr.responseJSON.message) || '保存失败', false);
-    }).always(function() {
-      $('#fan-save').prop('disabled', false);
-      schedule_refresh();
-    });
+      controls();
+      schedule();
+    }
   }
-
-  $('#fan-refresh').on('click', function() {
-    if (!saving) { clearTimeout(timer); refresh(); }
-  });
-  $('#fan-save').on('click', save);
-  $('#fan-on-temp, #fan-off-temp, #fan-interval').on('input', function() {
-    clearFieldError(this.id);
-  });
-  $(window).on('pagehide', function() {
-    active = false;
-    clearTimeout(timer);
-    if (request) request.abort();
-  });
+  enabled.onchange = changed;
+  choices.forEach(b => { b.onclick = () => {
+    if (b.disabled) return;
+    mode = b.dataset.mode;
+    changed();
+  }; });
+  for (const el of [on, off, interval]) el.oninput = changed;
+  get('undo').onclick = () => { fill(latest); changed(); };
+  get('default').onclick = () => { fill(defaults); changed(); };
+  get('refresh').onclick = refresh;
+  get('save').onclick = save;
+  window.addEventListener('pagehide', () => { active = false; stopReading(); });
+  window.addEventListener('pageshow', () => { if (!active) { active = true; refresh(); } });
   refresh();
 })();
 </script>

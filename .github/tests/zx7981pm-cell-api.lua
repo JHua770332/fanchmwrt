@@ -267,6 +267,101 @@ private]]
 	print("Cellular WEB query selection, LTE/NR registration, CA and inbox fields OK")
 end
 
+-- Native network and dial forms must use the same modem, slot and PDP as the dialer.
+do
+	local uci,util=package.loaded["luci.model.uci"],package.loaded["luci.util"]
+	local oldCursor,oldExec,oldAccess,oldRead=uci.cursor,util.exec,fs.access,fs.readfile
+	local m={[".name"]="cell",name="rm500u-cn",at_port="/dev/ttyUSB2",enable_dial="1",
+		apn="cmnet",apn2="3gnet",password2="private",pdp_type="smart",sa_band="41/78/79"}
+	local changes, commits, sends, raw = {},0,0,""
+	local config = {
+		foreach=function(_,_,_,cb) local copy={}; for k,v in pairs(m) do copy[k]=v end; cb(copy) end,
+		get=function(_,name) if name=="qmodem" then return "1" end end,
+		changes=function() return changes end,
+		set=function(_,name,id,k,v) assert(name=="qmodem" and id=="cell"); m[k]=v; return true end,
+		delete=function(_,_,_,k) m[k]=nil; return true end,
+		commit=function() commits=commits+1; return true end
+	}
+	uci.cursor=function() return config end
+	local slotReply, switching="1\n",false
+	fs.access=function(path) return path==m.at_port or (switching and path=="/proc/45") end
+	fs.readfile=function(path)
+		if switching and path=="/tmp/zx7981pm-sim.pid" then return "45" end
+		if path=="/var/run/qmodem/cell_dir/pdp_status" then return "42 smart ip fallback 100\n" end
+		if path=="/proc/42/cmdline" then return "/usr/share/qmodem/modem_dial.sh\0cell\0dial\0" end
+	end
+	status={slotval="1",code=12,busy=0}
+	util.exec=function(cmd)
+		if cmd:find("simstat",1,true) then return "{}" end
+		if cmd=="/usr/bin/zx7981pm-webquery slot /dev/ttyUSB2 2>/dev/null" then return slotReply end
+		assert(cmd:find("^/usr/bin/zx7981pm%-webquery "))
+		sends=sends+1
+		return raw
+	end
+	assert(routes["admin/modem/webui_config"].action=="api_webconfig")
+	modem.api_webui()
+	assert(response.apn=="3gnet" and response.runtime.reason=="fallback")
+	m.apn2=nil
+	modem.api_webui()
+	assert(response.apn=="cmnet")
+	local function send(args)
+		form=args
+		modem.api_webconfig()
+		assert(cache_control=="no-store")
+		return response.ok
+	end
+	assert(send({action="dial"}))
+	local id=response.id
+	assert(response.dial.slot==2 and response.dial.sim2.has_password and not response.dial.sim2.password)
+	slotReply=""
+	assert(send({action="dial"}) and response.dial.slot==nil)
+	slotReply="0\n"
+	assert(send({action="dial"}) and response.dial.slot==1)
+	slotReply, switching="1\n", true
+	assert(not send({action="dial"}))
+	switching=false
+	local data={action="save",id=id,slot="2",apn="3gnet",enabled="1",auth="none",pdp="smart",cid="1"}
+	assert(not send(data))
+	data.confirm="1"
+	changes={qmodem={{"set"}}}
+	assert(not send(data) and commits==0)
+	changes={}
+	data.cid="21"
+	assert(not send(data))
+	data.cid="1"
+	assert(send(data) and commits==1 and m.apn=="cmnet" and m.apn2=="3gnet" and m.password2=="private")
+	data.clear="1"
+	assert(send(data) and not m.password2 and not response.dial.sim2.has_password)
+	raw=[[+CGDCONT: 1,"IPV4V6","3gnet","0.0.0.0",0,0
++CGDCONT: 2,"IP","ims"
++CGACT: 1,1
++QCFG: "usbnet",1]]
+	assert(send({action="contexts",id=id}) and response.contexts.usb=="ECM")
+	assert(response.contexts.rows[1].active=="1" and not response.contexts.rows[2].active)
+	raw=[[+QENG: "neighbourcell intra","LTE",1650,0,-10,-80,12
++QENG: "neighbourcell","NR5G",633984,1,-90,-12]]
+	assert(send({action="neighbors",id=id}) and #response.rows==2)
+	assert(response.rows[1].rsrp==-80 and response.rows[2].rsrq==-12)
+	raw="PREF mode_pref AUTO\nPREF nr5g_band 41:78\nCELL 5g 0\n"
+	assert(send({action="radio"}) and response.radio.nr5g_band.allowed=="41/78/79" and response.locks["5g"]=="0")
+	local n=sends
+	local r={action="apply",id="other",key="nr5g_band",previous="41:78",value="78",confirm="1"}
+	assert(not send(r))
+	r.id=id; r.value="77"
+	assert(not send(r) and sends==n)
+	r.value="78"
+	assert(not send(r) and sends==n+1)
+	raw="PREF nr5g_band 78\n"
+	assert(send(r) and response.value=="78")
+	r.action="cell"; r.key="5g"; r.previous="0"; r.value="1,633984,1008"
+	assert(not send(r))
+	r.value="1,633984,0"; raw="CELL 5g 1,633984,0\n"
+	assert(send(r) and response.value==r.value)
+	uci.cursor,util.exec,fs.access,fs.readfile=oldCursor,oldExec,oldAccess,oldRead
+	print("Network preferences, cell lock, dual-SIM dial save, PDP and readback checks OK")
+end
+
+
 dofile(".github/tests/zx7981pm-theme.lua")
 dofile(".github/tests/zx7981pm-fan.lua")
 dofile(".github/tests/zx7981pm-network.lua")

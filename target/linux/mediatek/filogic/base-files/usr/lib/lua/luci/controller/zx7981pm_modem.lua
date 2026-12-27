@@ -37,6 +37,7 @@ local SIM_LOG   = "/tmp/zx7981pm-sim.log"
 function index()
 	entry({"admin", "modem", "simslot"}, template("zx7981pm_modem/simslot"), "卡槽/UI", 90).dependent = true
 	entry({"admin", "modem", "webui"}, template("zx7981pm_modem/webui"), "WEB界面", 92).dependent = true
+	entry({"admin", "modem", "webui_config"}, post("api_webconfig"), nil).leaf = true
 	entry({"admin", "modem", "webui_query"}, post("api_webquery"), nil).leaf = true
 	entry({"admin", "modem", "webui_status"}, call("api_webui"), nil).leaf = true
 	entry({"admin", "modem", "simslot_status"}, call("api_status"), nil).leaf = true
@@ -206,6 +207,10 @@ local function web_network(uci, m)
 		local status = web_link(uci, id, iface)
 		if status and status.up == false and net.up == nil then net.up = false end
 		if status and status.up == true then
+			if type(status.data) == "table" and type(status.data.dhcpserver) == "string" then
+				local addr = status.data.dhcpserver
+				net[addr:find(":") and "ipv6_server" or "ipv4_server"] = addr
+			end
 			net.up = true
 			for _, family in ipairs({"ipv4", "ipv6"}) do
 				for _, item in ipairs(status[family .. "-address"] or {}) do
@@ -229,13 +234,227 @@ local function web_network(uci, m)
 			for _, ip in ipairs(status["dns-server"] or {}) do
 				local key = (ip:find(":") and "ipv6" or "ipv4") .. "_dns"
 				net[key] = net[key] or {}
-				if #net[key] < 4 then net[key][#net[key]+1] = ip end
+				local unique = true
+				for _, seen in ipairs(net[key]) do if seen == ip then unique = false end end
+				if unique and #net[key] < 4 then net[key][#net[key]+1] = ip end
 			end
 			-- 双栈常共用一张网卡。只报告标明名称的这一张，避免重复计数。
 			if not net.device then web_counters(net, status) end
 		end
 	end
 	return net
+end
+
+-- The first modem is the one used by simstat and the serial lock. Bind writes to its identity.
+local function web_modem(uci)
+	local m
+	uci:foreach("qmodem", "modem-device", function(item) m = item; return false end)
+	if m and (m[".name"] or ""):match("^[%w_]+$") and (m.at_port or ""):match("^/dev/[%w_%.%-]+$")
+		and m.state ~= "disabled" and fs.access(m.at_port) then return m end
+end
+
+local function web_runtime(m)
+	local file = "/var/run/qmodem/" .. m[".name"] .. "_dir/pdp_status"
+	local pid, requested, actual, reason = (fs.readfile(file) or ""):match("^(%d+) (%w+) (%w+) (%w+) ")
+	local cmd = pid and fs.readfile("/proc/" .. pid .. "/cmdline")
+	if cmd and cmd:find("/usr/share/qmodem/modem_dial.sh\0"..m[".name"].."\0dial\0",1,true) then
+		return {requested=requested, actual=actual, reason=reason}
+	end
+end
+
+local function dial_config(uci, m)
+	local function sim(suffix)
+		return {apn=m["apn"..suffix] or "", auth=m["auth"..suffix] or (suffix == "" and "none" or ""),
+			username=m["username"..suffix] or "", has_password=(m["password"..suffix] or "") ~= ""}
+	end
+	-- Read once on demand. A missing or ambiguous slot must never select SIM1.
+	local current = util.exec("/usr/bin/zx7981pm-webquery slot "..m.at_port.." 2>/dev/null") or ""
+	local slot = not switching() and ({["0"]=1, ["1"]=2})[current:match("^([01])%s*$")] or nil
+	return {global=uci:get("qmodem","main","enable_dial"), enabled=m.enable_dial or "0",
+		pdp=m.pdp_type or "", cid=m.pdp_index or "", suggested=m.suggest_pdp_index,
+		transport=m.data_interface, interface=m.alias and m.alias ~= "" and m.alias or m[".name"],
+		sim1=sim(""), sim2=sim("2"), slot=slot, runtime=web_runtime(m), net=web_network(uci, m)}
+end
+
+local function contexts(raw)
+	local list, state, usb = {}, {}
+	for line in raw:gmatch("[^\r\n]+") do
+		local cid, protocol, apn = line:match('^%+CGDCONT:%s*(%d+),%s*"([%w%-]+)",%s*"([^"]*)"')
+		if cid and #list < 32 then list[#list+1] = {cid=cid, protocol=protocol, apn=apn} end
+		local id, active = line:match("^%+CGACT:%s*(%d+),%s*([01])%s*$")
+		if id then state[id] = active end
+		local mode = line:match('^%+QCFG:%s*"usbnet",%s*(%d+)')
+		if mode then usb = ({["1"]="ECM", ["2"]="MBIM", ["3"]="RNDIS", ["5"]="NCM"})[mode] end
+	end
+	for _, row in ipairs(list) do row.active = state[row.cid] end
+	return {rows=list, usb=usb}
+end
+
+local function neighbors(raw)
+	local rows = {}
+	for line in raw:gmatch("[^\r\n]+") do
+		local rat, freq, pci, a, b = line:match('^%+QENG:%s*"neighbourcell[^"]*",%s*"([%w%-]+)",%s*(%d+),%s*(%d+),%s*([%d%.%-]+),%s*([%d%.%-]+)')
+		if rat and (rat == "LTE" or rat:match("^NR")) and #rows < 64 then
+			local power, quality = tonumber(a), tonumber(b)
+			-- Some firmware revisions report RSRQ before RSRP. Omit ambiguous readings.
+			if power and quality and power > -40 and quality <= -40 then power, quality = quality, power end
+			if not power or not quality or power < -160 or power > -40 or quality < -40 or quality > 20 then
+				power, quality = nil, nil
+			end
+			rows[#rows+1] = {rat=rat, arfcn=freq, pci=pci, rsrp=power, rsrq=quality}
+		end
+	end
+	return rows
+end
+
+local radio_keys = {mode_pref=true, lte_band="lte_band",nr5g_band="sa_band",nsa_nr5g_band="nsa_band"}
+local function radio_options(m, raw)
+	local result = {}
+	for k, value in raw:gmatch("PREF ([%w_]+) ([A-Z0-9:]+)") do
+		if radio_keys[k] then
+			result[k] = {value=value, allowed=k ~= "mode_pref" and m[radio_keys[k]] or nil}
+		end
+	end
+	return result
+end
+
+local function band_set(s)
+	if not s or #s > 200 or not s:match("^%d[%d:]*$") or s:find("::") or s:match(":$") then return end
+	local values, seen = {}, {}
+	for v in s:gmatch("%d+") do
+		if seen[v] or tonumber(v) < 1 or tonumber(v) > 299 or v:sub(1,1) == "0" then return end
+		seen[v] = true
+		values[#values+1] = v
+	end
+	table.sort(values)
+	return table.concat(values, ":")
+end
+
+local function apply_cell(m)
+	local key, value, old = http.formvalue("key"), http.formvalue("value") or "", http.formvalue("previous") or ""
+	if (key ~= "lte" and key ~= "5g") or (old ~= "0" and not old:match("^1,%d+,%d+$")) or #old > 20 then
+		return reply_error("请先读取锁定状态")
+	end
+	local freq, pci = value:match("^1,(%d+),(%d+)$")
+	if value ~= "0" and (not freq or #freq > 7 or #pci > 4 or
+		tonumber(freq) > (key == "lte" and 262143 or 3279165) or tonumber(pci) > (key == "lte" and 503 or 1007)) then
+		return reply_error("请检查频点和 PCI 范围")
+	end
+	local raw = util.exec("/usr/bin/zx7981pm-webquery cell "..key.." "..value.." "..old.." "..m.at_port.." 2>/dev/null") or ""
+	if switching() or raw:match("^CELL "..key.." ([%d,]+)%s*$") ~= value then
+		return reply_error("未核实小区锁定状态，请重新读取后核对")
+	end
+	reply({ok=true,value=value})
+end
+
+
+local function apply_radio(m)
+	local key, value, previous = http.formvalue("key"), http.formvalue("value"), http.formvalue("previous")
+	if not radio_keys[key] or not previous or #previous > 256 or not previous:match("^[A-Z0-9:]+$") then
+		return reply_error("请先读取当前网络设置")
+	end
+	if key == "mode_pref" then
+		if not ({AUTO=true,LTE=true,NR5G=true,["LTE:NR5G"]=true})[value] then return reply_error("制式无效") end
+	else
+		if not band_set(value) then return reply_error("请至少选择一个有效频段") end
+		local allowed = "/" .. (m[radio_keys[key]] or "") .. "/"
+		for b in value:gmatch("%d+") do
+			if not allowed:find("/"..b.."/",1,true) then return reply_error("超出模组支持的频段") end
+		end
+	end
+	local raw = util.exec("/usr/bin/zx7981pm-webquery apply " .. key .. " " .. value .. " " .. previous .. " " .. m.at_port .. " 2>/dev/null") or ""
+	if raw:match("^STALE") then return reply_error("模组设置已变化，请重新读取后再操作") end
+	local after = radio_options(m, raw)[key]
+	if switching() or not after or (after.value ~= value and
+		(key == "mode_pref" or band_set(value) ~= band_set(after.value))) then
+		return reply_error("未能验证模组设置，请刷新核对，勿连续提交")
+	end
+	reply({ok=true, value=after.value})
+end
+
+local function save_dial(uci, m)
+	local get = http.formvalue
+	local slot, enabled, pdp, cid = get("slot"), get("enabled"), get("pdp"), get("cid") or ""
+	local apn, auth = get("apn") or "", get("auth")
+	local user, pass = get("username") or "", get("password") or ""
+	if (slot ~= "1" and slot ~= "2") or (enabled ~= "1" and enabled ~= "0") or
+		not ({smart=true,ip=true,ipv6=true,ipv4v6=true})[pdp] then return reply_error("卡槽或拨号配置无效") end
+	if cid ~= "" and (not cid:match("^[1-9]%d?$") or tonumber(cid)>20) then return reply_error("CID 需为 1 至 20 或留空") end
+	if #apn > 100 or apn:find("[^%w_%.%-]") then return reply_error("APN 格式无效") end
+	if not ({none=true,pap=true,chap=true,MsChapV2=true})[auth] and not (slot == "2" and auth == "") then
+		return reply_error("鉴权方式无效")
+	end
+	for _, field in ipairs({user, pass}) do
+		if #field > 64 or field:find("[^%w_%.@%+!#%%:%-]") then return reply_error("鉴权信息含不支持的字符或过长，请用高级设置") end
+	end
+	local suffix = slot == "2" and "2" or ""
+	local values = {enable_dial=enabled,pdp_type=pdp,pdp_index=cid,
+		["apn"..suffix]=apn,["auth"..suffix]=auth,["username"..suffix]=user}
+	if pass ~= "" or get("clear") == "1" then values["password"..suffix]=pass end
+	local changes = uci:changes("qmodem")
+	if not changes or next(changes.qmodem or changes) then return reply_error("请先应用或撤销 QModem 待保存的更改") end
+	local dirty = false
+	for key, value in pairs(values) do
+		if value ~= (m[key] or "") then
+			local ok
+			if value == "" then ok = uci:delete("qmodem",m[".name"],key)
+			else ok = uci:set("qmodem",m[".name"],key,value) end
+			if not ok then uci:revert("qmodem"); return reply_error("写入拨号参数失败") end
+			dirty = true
+		end
+	end
+	if dirty and (switching() or not uci:commit("qmodem")) then
+		uci:revert("qmodem")
+		return reply_error("配置未提交，请检查切卡状态并重新读取")
+	end
+	local fresh = web_modem(uci)
+	if not fresh or fresh[".name"] ~= m[".name"] or fresh.at_port ~= m.at_port or fresh.name ~= m.name then return reply_error("模组已变化，请刷新") end
+	for k,v in pairs(values) do
+		if (fresh[k] or "") ~= v then return reply_error("保存后核对失败，请刷新") end
+	end
+	if enabled ~= (m.enable_dial or "0") then
+		os.execute("/etc/init.d/qmodem_network reload >/dev/null 2>&1 &")
+	end
+	reply({ok=true, dial=dial_config(uci,fresh)})
+end
+
+function api_webconfig()
+	http.header("Cache-Control","no-store")
+	if switching() then return reply_error("切卡中，请稍后再试") end
+	local uci = require("luci.model.uci").cursor()
+	local m = web_modem(uci)
+	if not m then return reply_error("未找到可用的模组和 AT 端口") end
+	local action = http.formvalue("action")
+	local id = table.concat({m[".name"],m.at_port,m.name or ""},"|")
+	if action == "dial" then return reply({ok=true,id=id,model=m.name,dial=dial_config(uci,m)}) end
+	if action ~= "radio" and http.formvalue("id") ~= id then return reply_error("模组已变化，请刷新") end
+	if action == "contexts" or action == "neighbors" or action == "radio" then
+		local raw = util.exec("/usr/bin/zx7981pm-webquery "..action.." 2>/dev/null") or ""
+		if switching() or not raw:match("%S") then return reply_error("模组忙或不支持该查询，请稍后重试") end
+		local result = {ok=true,id=id,model=m.name}
+		if action == "contexts" then result.contexts = contexts(raw)
+		elseif action == "neighbors" then result.rows = neighbors(raw)
+		else
+			result.radio, result.locks = radio_options(m,raw), {}
+			for k,v in raw:gmatch("CELL (%w+) ([%d,]+)") do result.locks[k]=v end
+		end
+		return reply(result)
+	end
+	if http.formvalue("confirm") ~= "1" then return reply_error("请确认本次修改") end
+	if action == "cell" then return apply_cell(m) end
+	if action == "apply" then return apply_radio(m) end
+	if action == "save" then return save_dial(uci,m) end
+	if action == "redial" then
+		local changes = uci:changes("qmodem")
+		if not changes or next(changes.qmodem or changes) then return reply_error("请先处理 QModem 待保存的更改") end
+		if m.enable_dial ~= "1" or uci:get("qmodem","main","enable_dial") ~= "1" then
+			return reply_error("全局和当前模组均须开启自动拨号")
+		end
+		local cmd = "/etc/init.d/qmodem_network redial "..m[".name"].." >/dev/null 2>&1"
+		if os.execute(cmd) ~= 0 then return reply_error("重拨请求失败，请查看拨号日志") end
+		return reply({ok=true})
+	end
+	reply_error("未知操作")
 end
 
 local function mask_id(value)
@@ -310,14 +529,13 @@ end
 function api_webui()
 	http.header("Cache-Control", "no-store")
 	local uci = require("luci.model.uci").cursor()
-	local m
-	uci:foreach("qmodem", "modem-device", function(item) m = item; return false end)
+	local m = web_modem(uci)
 	if switching() then return reply({ok = true, state = "切卡中"}) end
-	if not m or not m.at_port or not m.at_port:match("^/dev/[%w_%.%-]+$") or not fs.access(m.at_port) then
+	if not m then
 		return reply({ok = true, state = "未检测到模组 AT 端口"})
 	end
 	local result = {ok = true, model = m.name, port = m.at_port, pdp = m.pdp_type,
-		manufacturer = m.manufacturer, dial = m.enable_dial, apn = m.apn,
+		manufacturer = m.manufacturer, dial = m.enable_dial,
 		router_time = os.date("%Y-%m-%d %H:%M:%S")}
 	local s = json.parse(util.exec(SIMSTAT .. " --cached 2>/dev/null") or "")
 	if type(s) ~= "table" or tonumber(s.busy) ~= 0 then
@@ -339,6 +557,8 @@ function api_webui()
 	if code == 12 then
 		result.device_hint, result.card_hint = mask_id(s.imei), mask_id(s.iccid)
 	end
+	result.apn = slot == 2 and m.apn2 and m.apn2 ~= "" and m.apn2 or m.apn
+	result.runtime = web_runtime(m)
 	result.sample = tonumber(s.ts)
 	result.radio = {operator = s.operator, rat = s.rat, band = s.band, bw = s.bw,
 		rsrp = s.rsrp, rsrq = s.rsrq, sinr = s.sinr, arfcn = s.arfcn, pci = s.pci,

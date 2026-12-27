@@ -7,7 +7,7 @@ const script = page.match(/<script>([\s\S]*?)<\/script>/)[1];
 const elements = {}, events = {}, requests = [];
 function element() {
   const children = {};
-  return { children:[], value:'', click() {this.onclick();}, focus(){}, scrollIntoView(){},
+  return { children:[], value:'', checkValidity(){return true;}, click() {this.onclick();}, focus(){}, scrollIntoView(){},
     appendChild(child){this.children.push(child);}, classList:{toggle(){}},
     set textContent(v){this.children=[];this.text=v;}, get textContent(){return this.text ?? '';},
     style:{setProperty(){}}, setAttribute(key, val) {this[key] = val;},
@@ -30,7 +30,7 @@ const document = { hidden:false, location:{hash:''},createElement:element,create
   getElementById(id) {return id === 'cell-web' ? {getAttribute:()=> 'test-token',getBoundingClientRect:()=>({top:0})} : elements[id.slice(3)];},
   addEventListener(name, cb) {events[name] = cb;} };
 const $ = { ajax(options) {
-  if (options.url.includes('webui_query')) {
+  if (options.url.includes('webui_query') || options.url.includes('webui_config')) {
     assert.equal(options.type,'POST');
     assert.equal(options.data.token,'test-token');
   } else assert(options.url.includes('webui_status') || options.url.includes('temp_all'));
@@ -127,11 +127,78 @@ reply(state);
 reply({ok:true,now:300,ts:300,module:38});
 reply({ok:true,profile:{}});
 assert.equal(timer,null);
+assert(!elements.metrics.hidden && elements.devicebox.hidden && elements.quality.hidden);
+assert.equal(text('nsinr'),'0 dB');
+assert.equal(text('ncell'),'-- / 0');
 navigate('network/setting');
 assert.equal(timer,null);
-assert(elements.frame.children[0].src.includes('qmodem/modem_debug'));
+assert.equal(elements.frame.children.length,0);
+assert(!elements.radioform.hidden && elements.dialform.hidden);
+assert.equal(requests[0].options.data.action,'radio');
+reply({ok:true,model:'rm500u-cn',id:'modem1',radio:{mode_pref:{value:'AUTO'},nr5g_band:{value:'41:78',allowed:'41/78/79'}}});
+assert.equal(elements.mode.value,'AUTO');
+elements.mode.value='LTE';
+document.confirm=()=>false;
+elements.setmode.click();
+assert(!requests.length);
+document.confirm=()=>true;
+elements.setmode.click();
+assert.equal(requests[0].options.data.previous,'AUTO');
+assert.equal(requests[0].options.data.value,'LTE');
+reply({ok:true,value:'LTE'});
+assert.match(text('feedback'),/回读/);
+const row=elements.bands.children[1];
+row.children[1].click();
+row.children[row.children.length-1].click();
+assert.equal(requests[0].options.data.value,'78');
+reply({ok:false,error:'未能验证'});
+assert.equal(text('feedback'),'未能验证');
+elements.scan.click();
+assert.equal(requests[0].options.data.action,'neighbors');
+reply({ok:true,rows:[{pci:0,rat:'LTE'}]});
+assert.equal(elements.neighbors.children.length,2);
 navigate('network/dial');
-assert(elements.frame.children[0].src.includes('qmodem/dial_overview'));
+assert.equal(elements.frame.children.length,0);
+assert.equal(requests[0].options.data.action,'dial');
+const dial={enabled:'1',global:'1',pdp:'smart',slot:2,interface:'modem',cid:'1',
+  sim1:{apn:'cmnet',auth:'none',username:''},sim2:{apn:'3gnet',auth:'pap',username:'user',has_password:true}};
+reply({ok:true,model:'rm500u-cn',id:'modem1',dial});
+assert.equal(elements.apnedit.value,'3gnet');
+assert.equal(elements.pass.value,'');
+elements.editsim.value='1';
+elements.editsim.onchange();
+assert.equal(elements.apnedit.value,'cmnet');
+assert.equal(requests.length,0);
+elements.readcontexts.click();
+reply({ok:true,contexts:{usb:'ECM',rows:[{cid:'1',protocol:'IP',apn:'cmnet',active:'1'}]}});
+assert.match(text('transport'),/ECM/);
+assert.equal(elements.contexts.children[1].children[3].textContent,'已激活');
+elements.apnedit.value='test';
+elements.apnedit.oninput();
+elements.redial.click();
+assert.equal(requests.length,0);
+elements.save.click();
+assert.equal(requests[0].options.data.action,'save');
+assert.equal(requests[0].options.data.slot,'1');
+assert.equal(requests[0].options.data.id,'modem1');
+assert.equal(requests[0].options.data.clear,'0');
+reply({ok:true,dial});
+assert.equal(elements.editsim.value,'1');
+elements.redial.click();
+assert.equal(requests[0].options.data.action,'redial');
+reply({ok:true});
+assert.match(text('feedback'),/请求重拨/);
+elements.reread.click();
+reply({ok:true,model:'rm500u-cn',id:'modem1',dial:{...dial,slot:null}});
+assert.equal(elements.editsim.value,'');
+assert.equal(elements.apnedit.value,'');
+assert(elements.save.disabled);
+elements.save.click();
+assert.equal(requests.length,0);
+elements.editsim.value='2';
+elements.editsim.onchange();
+assert(!elements.save.disabled);
+assert.equal(elements.apnedit.value,'3gnet');
 navigate('sms/center');
 assert(!elements.inbox.hidden && !elements.frame.children.length);
 assert.equal(requests[0].options.data.query,'inbox');

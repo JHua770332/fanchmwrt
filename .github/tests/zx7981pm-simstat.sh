@@ -186,6 +186,43 @@ vendor=fibocom sh "$work/webquery" profile > "$work/result"
 grep -q '^+GTCAINFO:' "$work/result"
 if grep -q '^+C5GREG:' "$work/result"; then exit 1; fi
 
+cat >> "$work/web.sh" <<'EOF_CONFIG'
+sim_modem_model() { echo rm500u-cn; }
+sim_at() {
+	echo "$1" >> "$work/calls"
+	case "$1" in
+		'AT+QUIMSLOT?') echo '+QUIMSLOT: 2' ;;
+		'AT+QNWPREFCFG="nr5g_band"') printf '+QNWPREFCFG: "nr5g_band",'; cat "$work/band" ;;
+		'AT+QNWPREFCFG="nr5g_band",78') echo 78 > "$work/band"; echo OK ;;
+		'AT+QNWLOCK="common/5g"') printf '+QNWLOCK: "common/5g",'; cat "$work/lock" ;;
+		'AT+QNWLOCK="common/5g",1,633984,0') echo '1,633984,0' > "$work/lock"; echo OK ;;
+		'AT+CGDCONT?') echo '+CGDCONT: 1,"IP","cmnet"' ;;
+		'AT+CGACT?') echo '+CGACT: 1,1' ;;
+		'AT+QCFG="usbnet"') echo '+QCFG: "usbnet",1' ;;
+		'AT+QENG="neighbourcell"') echo '+QENG: "neighbourcell","NR5G",633984,0,-80,-10' ;;
+		*) echo ERROR ;;
+	esac
+}
+EOF_CONFIG
+echo '41:78' > "$work/band"
+echo 0 > "$work/lock"
+if vendor=fibocom sh "$work/webquery" apply nr5g_band 78 41:78 mock; then exit 1; fi
+if sh "$work/webquery" apply nr5g_band 78 41:78 wrong; then exit 1; fi
+[ ! -f "$work/calls" ]
+if sh "$work/webquery" slot wrong; then exit 1; fi
+sh "$work/webquery" slot mock | grep -qx 1
+sh "$work/webquery" radio > "$work/result"
+grep -qx 'PREF nr5g_band 41:78' "$work/result"
+grep -qx 'CELL 5g 0' "$work/result"
+if sh "$work/webquery" apply nr5g_band 78 41 mock; then exit 1; fi
+[ "$(cat "$work/band")" = '41:78' ]
+sh "$work/webquery" apply nr5g_band 78 41:78 mock | grep -qx 'PREF nr5g_band 78'
+sh "$work/webquery" cell 5g 1,633984,0 0 mock | grep -qx 'CELL 5g 1,633984,0'
+sh "$work/webquery" contexts | grep -qx '+CGACT: 1,1'
+sh "$work/webquery" neighbors | grep -q '^+QENG:'
+echo 'Mock radio reads, constrained writes and post-write verification OK'
+
+
 mv "$work/previous-cell" "$work/cell"
 # Live requests must bypass even fresh cache and never refill invalid samples.
 export channel='+QUIMSLOT: 2' pin=' +CPIN: "READY" ' card=ERROR fallback='0000000000000000002F'

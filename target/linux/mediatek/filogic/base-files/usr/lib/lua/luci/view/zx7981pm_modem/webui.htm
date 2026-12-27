@@ -141,6 +141,41 @@
   #cell-web .cw-pair.cw-family { grid-template-columns:1fr }
   #cell-web .cw-tile { padding:9px }
 }
+#cell-web #cw-metrics .cw-info + .cw-info { margin:0; padding:0; border:none }
+#cell-web #cw-metrics .cw-fields { gap:14px 36px }
+#cell-web #cw-metrics .cw-head { margin-top:0 }
+#cell-web #cw-config .cw-row { margin-top:0 }
+#cell-web #cw-config > .cw-row { margin-top:12px }
+#cell-web #cw-feedback { flex:1; color:var(--accent) }
+#cell-web .cw-working { opacity:.75; pointer-events:none }
+#cell-web fieldset { margin:0; padding:0; border:none; min-inline-size:0 }
+#cell-web .cw-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px }
+#cell-web .cw-fields label { display:grid; gap:6px; color:var(--sub); font-size:13px; margin:0 }
+#cell-web .cw-fields input, #cell-web .cw-fields select { width:100%; height:40px; margin:0 }
+#cell-web .cw-fields datalist { display:none }
+#cell-web .cw-bandrow { padding:13px 0; border-top:1px solid var(--line); color:var(--sub) }
+#cell-web .cw-bandrow b { width:75px; color:var(--ink) }
+#cell-web .cw-bandrow button { padding:6px 10px; border-radius:10px; min-width:46px; color:var(--sub) }
+#cell-web .cw-bandrow button[aria-pressed=true] { background:hsla(var(--h),88%,62%,.14); color:var(--accent); border-color:currentColor }
+#cell-web .cw-record { display:grid; gap:6px; text-align:center; padding:9px 0; border-top:1px solid var(--line) }
+#cell-web .cw-record:first-child { border:none; background:var(--soft); border-radius:10px; color:var(--ink) }
+#cell-web .cw-netgrid { grid-template-columns:1.15fr 1fr }
+#cell-web .cw-netgrid #cw-traffic { order:-3 }
+#cell-web .cw-netgrid #cw-flows { order:-2 }
+#cell-web .cw-netgrid #cw-carriers { order:-1 }
+#cell-web .cw-netgrid #cw-temperature { order:0 }
+#cell-web .cw-netgrid #cw-traffic .cw-tile { display:none }
+#cell-web #cw-network .cw-head { margin-top:0 }
+#cell-web .cw-family b { user-select:all }
+@container (max-width:730px) {
+  #cell-web .cw-netgrid { grid-template-columns:minmax(0,1fr) }
+  #cell-web .cw-bandrow b { width:100% }
+}
+@container (max-width:480px) {
+  #cell-web .cw-fields { grid-template-columns:1fr }
+  #cell-web .cw-record { font-size:12px }
+  #cell-web .cw-bandrow { gap:6px }
+}
 </style>
 <div id="cell-web" data-token="<%=luci.dispatcher.context.authtoken or ''%>">
   <nav id="cw-tabs" class="cw-tabs" aria-label="蜂窝管理">
@@ -181,7 +216,38 @@
     <button type="button" id="cw-reset">重置本页统计</button>
     <small>仅重置本页速率、峰值和流量，不修改网卡计数。</small>
   </div>
-  <div class="cw-grid">
+  <div id="cw-metrics" class="cw-box cw-end" hidden>
+    <div class="cw-head cw-row">信号看板 <a href="#/network/setting">制式与锁频 ›</a></div>
+    <div class="cw-fields">
+      <div class="cw-info">
+        <span>RSRP · 接收功率</span><b id="cw-nrsrp"></b>
+        <span>RSRQ · 接收质量</span><b id="cw-nrsrq"></b>
+        <span>SINR · 信噪比</span><b id="cw-nsinr"></b>
+        <span>RSSI · 接收强度</span><b id="cw-nrssi"></b>
+      </div>
+      <div class="cw-info">
+        <span>频段 / 带宽</span><b id="cw-nband"></b>
+        <span>ARFCN / PCI</span><b id="cw-ncell"></b>
+        <span>TAC / Cell ID</span><b id="cw-nids"></b>
+        <span>双工方式</span><b id="cw-nduplex"></b>
+      </div>
+    </div>
+    <small class="cw-end" id="cw-nhint"></small>
+  </div>
+  <div class="cw-grid" id="cw-grid">
+    <div class="cw-box" id="cw-flows" hidden>
+      <div class="cw-head cw-row">流量统计 <span class="cw-chip" id="cw-upclock"></span></div>
+      <div class="cw-info">
+        <span>本页下载 / 上传</span><b id="cw-nsession"></b>
+        <span>网卡累计下载 / 上传</span><b id="cw-ntotal"></b>
+        <span>下载 / 上传峰值</span><b id="cw-npeak"></b>
+      </div>
+      <div class="cw-info">
+        <span>当前卡 APN 设置</span><b id="cw-napn"></b>
+        <span>本次拨号策略</span><b id="cw-nruntime"></b>
+        <span>已获地址</span><b id="cw-nfamily"></b>
+      </div>
+    </div>
     <div class="cw-box" id="cw-quality">
       <div class="cw-head cw-row">信号质量<span class="cw-chip" id="cw-state">等待读取</span></div>
       <div class="cw-signal">
@@ -255,17 +321,89 @@
     </div>
   </div>
   <div class="cw-box cw-end" id="cw-network" hidden>
-    <div class="cw-head cw-row">接口参数<a href="<%=url('admin/fwx_network/ipv6')%>">联网检测 ›</a></div>
+    <div class="cw-head cw-row">IPv4 / IPv6 网络参数<a href="<%=url('admin/fwx_network/ipv6')%>">联网检测 ›</a></div>
     <div class="cw-pair cw-family">
       <div class="cw-tile"><div class="cw-head">IPv4</div>
-        <div class="cw-info"><span>接口</span><b id="cw-v4iface">--</b><span>地址 / 前缀</span><b id="cw-v4addr">--</b><span>网关</span><b id="cw-v4gw">--</b><span>DNS</span><b id="cw-v4dns">--</b></div>
+        <div class="cw-info"><span>接口</span><b id="cw-v4iface">--</b><span>地址 / 前缀</span><b id="cw-v4addr">--</b><span>网关</span><b id="cw-v4gw">--</b><span>DHCP 服务器</span><b id="cw-v4server">--</b><span>DNS</span><b id="cw-v4dns">--</b></div>
       </div>
       <div class="cw-tile"><div class="cw-head">IPv6</div>
-        <div class="cw-info"><span>接口</span><b id="cw-v6iface">--</b><span>地址 / 前缀</span><b id="cw-v6addr">--</b><span>网关</span><b id="cw-v6gw">--</b><span>DNS</span><b id="cw-v6dns">--</b></div>
+        <div class="cw-info"><span>接口</span><b id="cw-v6iface">--</b><span>地址 / 前缀</span><b id="cw-v6addr">--</b><span>网关</span><b id="cw-v6gw">--</b><span>DHCP 服务器</span><b id="cw-v6server">--</b><span>DNS</span><b id="cw-v6dns">--</b></div>
       </div>
     </div>
     <small class="cw-end">只显示当前模组所属接口的地址和默认网关。网卡累计值可能跨卡，不能用于核对套餐。</small>
   </div>
+  </div>
+  <div id="cw-config" hidden>
+    <div class="cw-row cw-end"><span id="cw-feedback" class="cw-sub" role="status"></span><button id="cw-reread" type="button">重新读取</button></div>
+    <div id="cw-radioform" hidden>
+      <div class="cw-box cw-end">
+        <div class="cw-head cw-row">网络制式 <a href="<%=url('admin/modem/qmodem/modem_debug')%>">高级设置 ›</a></div>
+        <div class="cw-tools">
+          <select id="cw-mode" aria-label="网络制式"><option value="">未读取</option><option value="AUTO">自动选择</option><option value="LTE:NR5G">4G + 5G</option><option value="NR5G">仅 5G</option><option value="LTE">仅 4G</option></select>
+          <button id="cw-setmode" class="cw-primary" type="button">应用制式</button>
+          <small id="cw-modehint"></small>
+        </div>
+      </div>
+      <div class="cw-box cw-end">
+        <div class="cw-head cw-row">频段锁定 <a href="<%=url('admin/modem/simslot')%>">分卡定时锁频 ›</a></div>
+        <div id="cw-bands"></div>
+        <small class="cw-end">只应用所选的一组频段。定时锁频或换卡时，分卡策略可能重新设置 5G 频段。</small>
+      </div>
+      <div class="cw-box cw-end">
+        <div class="cw-head">小区锁定</div>
+        <div id="cw-locks" class="cw-sub"></div>
+      </div>
+      <div class="cw-box cw-end">
+        <div class="cw-head cw-row">邻区扫描 <button id="cw-scan" type="button">扫描邻区</button></div>
+        <div id="cw-neighbors" class="cw-sub"></div>
+      </div>
+    </div>
+    <div id="cw-dialform" hidden>
+      <fieldset id="cw-editfields" disabled>
+      <div class="cw-grid">
+        <div class="cw-box">
+          <div class="cw-head cw-row">自动拨号 <span class="cw-chip" id="cw-global"></span></div>
+          <div class="cw-info"><span>活动卡槽</span><b id="cw-active"></b><span>拨号接口</span><b id="cw-dialiface"></b><span>本次拨号</span><b id="cw-runtime"></b></div>
+          <div class="cw-tools cw-heatstats">
+            <label for="cw-enabled">本模组</label>
+            <select id="cw-enabled"><option value="1">开启</option><option value="0">关闭</option></select>
+            <button id="cw-redial" type="button">重新拨号</button>
+          </div>
+          <small class="cw-end" id="cw-dialhint"></small>
+        </div>
+        <div class="cw-box">
+          <div class="cw-head cw-row">拨号方式 <a href="<%=url('admin/modem/qmodem/dial_overview')%>">全局与高级设置 ›</a></div>
+          <div class="cw-fields">
+            <label>PDP 协议<select id="cw-protocol"><option value="">请选择</option><option value="smart">智能双栈（推荐）</option><option value="ip">IPv4</option><option value="ipv4v6">IPv4 / IPv6</option><option value="ipv6">IPv6</option></select></label>
+            <label>上下文 CID<input id="cw-cid" type="number" min="1" max="20" placeholder="自动"></label>
+          </div>
+          <small class="cw-end" id="cw-transport"></small>
+          <small>自动拨号、PDP 协议和 CID 由两张卡共用。</small>
+        </div>
+      </div>
+      <div class="cw-box cw-end">
+        <div class="cw-head cw-row">APN 与鉴权
+          <select id="cw-editsim" aria-label="编辑卡槽"><option value="" disabled>请选择卡槽</option><option value="1">卡槽 1</option><option value="2">卡槽 2</option></select>
+        </div>
+        <div class="cw-fields">
+          <label>接入点 APN<input type="text" id="cw-apnedit" maxlength="100" list="cw-apns" autocomplete="off"></label>
+          <datalist id="cw-apns"><option value="cmnet">中国移动</option><option value="3gnet">中国联通</option><option value="ctnet">中国电信</option><option value="cbn">中国广电</option></datalist>
+          <label>鉴权方式<select id="cw-auth"><option value="" id="cw-inherit">沿用卡 1</option><option value="none">无鉴权</option><option value="pap">PAP</option><option value="chap">CHAP</option><option value="MsChapV2">MS-CHAP v2</option></select></label>
+          <label>用户名<input id="cw-user" type="text" autocomplete="off" maxlength="64"></label>
+          <label>密码<input id="cw-pass" type="password" autocomplete="new-password" maxlength="64"></label>
+        </div>
+        <div class="cw-tools cw-end">
+          <button type="button" id="cw-save" class="cw-primary">保存拨号设置</button>
+          <button type="button" id="cw-clearpass" aria-pressed="false">清除已保存密码</button>
+          <small id="cw-inherithint"></small>
+        </div>
+      </div>
+      <div class="cw-box cw-end">
+        <div class="cw-head cw-row">模组 PDP 上下文 <button type="button" id="cw-readcontexts">查询激活状态</button></div>
+        <div class="cw-sub" id="cw-contexts"></div>
+      </div>
+      </fieldset>
+    </div>
   </div>
   <div id="cw-inbox" class="cw-box cw-end" hidden>
     <div class="cw-row cw-head">收件箱<button type="button" id="cw-reloadsms">刷新短信</button></div>
@@ -454,6 +592,7 @@
       });
   }
   function pause() {
+    if (document.hidden && (route === '/network/setting' || route === '/network/dial')) return;
     if (request) request.abort();
     cancelQueries();
     clearInbox();
@@ -544,7 +683,7 @@
     current = r;
     show('time', data.router_time);
     show('maker', data.manufacturer);
-    show('apn', data.port ? data.apn || '自动选择' : '');
+    show('apn', data.slot ? data.apn || '自动选择' : '');
     show('autodial', {'0':'关闭','1':'开启'}[data.dial]);
     show('hints', (data.device_hint || '--') + ' / ' + (data.card_hint || '--'));
     show('cadence', !data.ok ? '读取失败' : interval ? '页面每 ' + interval / 1000 + ' 秒刷新' : '手动刷新');
@@ -560,8 +699,23 @@
       show(id + 'addr', n[k] && n[k] + (n[k+'_prefix'] != null ? '/' + n[k+'_prefix'] : ''));
       show(id + 'iface', n[k+'_iface']);
       show(id + 'gw', n[k+'_gateway']);
+      show(id + 'server', n[k+'_server']);
       show(id + 'dns', (n[k+'_dns'] || []).join(' · '));
     });
+    ['rsrp','rsrq','sinr','rssi'].forEach(function (k) {
+      show('n'+k,/^-?\d+(\.\d+)?$/.test(r[k]) ? r[k] + (k === 'rsrp' || k === 'rssi' ? ' dBm' : ' dB') : '');
+    });
+    [['band','bw','nband'],['arfcn','pci','ncell'],['tac','cellid','nids'],
+      ['sessionrx','sessiontx','nsession'],['peakrx','peaktx','npeak'],['totalrx','totaltx','ntotal']].forEach(function (pair) {
+      show(pair[2], el(pair[0]).textContent + ' / ' + el(pair[1]).textContent);
+    });
+    show('nduplex',r.duplex);
+    el('nhint').textContent = nsa ? '信号来自 LTE 锚点。' + el('source').textContent : '';
+    show('napn',data.slot ? data.apn || '自动选择' : '');
+    show('nruntime',runtimeText(data.runtime));
+    show('nfamily',n.ipv4 && n.ipv6 ? 'IPv4 + IPv6' : n.ipv4 ? 'IPv4' : n.ipv6 ? 'IPv6' : '暂无地址');
+    show('upclock',Number.isFinite(n.uptime) ? '已连接 ' + Math.floor(n.uptime/86400) + ' 天 ' +
+      [Math.floor(n.uptime/3600)%24,Math.floor(n.uptime/60)%60,Math.floor(n.uptime)%60].map(function (v) { return ('0'+v).slice(-2); }).join(':') : '');
     var key = data.port && data.radio ? [data.model,data.port,data.slot,data.card_hint,r.rat,r.band,r.arfcn,r.pci].join('|') : '';
     if (profileKey !== key) {
       cancelQueries();
@@ -594,8 +748,6 @@
 
   // Only load a chosen, local LuCI form. Its original save/apply and validation remain in control.
   var tools = {
-    network:['网络设置','<%=url("admin/modem/qmodem/modem_debug")%>','按模组能力提供制式偏好、频段锁定与邻区扫描。更改可能中断连接。','RatPrefer'],
-    dial:['拨号设置','<%=url("admin/modem/qmodem/dial_overview")%>','选择对应模组的「编辑」进入高级设置，可调整 APN、鉴权和 PDP 类型。重拨会短时断网。'],
     slots:['卡槽与 SIM 设置','<%=url("admin/modem/simslot")%>','通过模组读取活动通道。选择卡槽后需确认才能切卡。'],
     sms:['短信收发与存储','<%=url("admin/modem/qmodem/modem_sms")%>','核实当前模组及收件号码后再发送，运营商可能收取费用。删除后无法恢复。'],
     forwarding:['短信转发','<%=url("admin/modem/qmodem/sms_forward")%>','仅向可信服务转发。请先核对转发服务是否已安装。'],
@@ -655,11 +807,302 @@
     };
     frame.src = item[1];
     el('frame').appendChild(frame);
-    if (route !== '/network/setting' && route !== '/network/dial') {
-      button(el('switches'), '收起操作区', unloadTool);
-      if (key !== 'slots') el('managed').scrollIntoView({block:'nearest'});
-    }
+    button(el('switches'), '收起操作区', unloadTool);
+    if (key !== 'slots') el('managed').scrollIntoView({block:'nearest'});
   }
+
+  var configId = '', savedDial, radioValues, editSlot, dirty = false, clearing = false, writing = false;
+  var pdpNames = {ip:'IPv4',ipv6:'IPv6',ipv4v6:'IPv4 / IPv6',smart:'智能双栈'};
+  function runtimeText(runtime) {
+    return runtime && pdpNames[runtime.actual] ? pdpNames[runtime.actual] + ( {
+      compat:' · 兼容模式', trial:' · 尝试中', fallback:' · 已回退', established:' · 已建立', managed:' · 模组管理'
+    }[runtime.reason] || '') : '暂无拨号记录';
+  }
+  function requestConfig(action, params, cb) {
+    if (pending || document.hidden) return;
+    var page = route;
+    function failure(msg) {
+      show('feedback',msg);
+      if (action === 'neighbors') show('neighbors',msg);
+      if (action === 'contexts') show('contexts',msg);
+    }
+    writing = params.confirm === '1';
+    el('config').classList.toggle('cw-working', true);
+    el('config').inert = true;
+    show('feedback', writing ? '正在提交并核对…' : '正在读取…');
+    pending = $.ajax({url:'<%=url("admin/modem/webui_config")%>',type:'POST',dataType:'json',timeout:24000,
+      data:Object.assign({action:action, id:configId, token:root.getAttribute('data-token')},params)})
+      .done(function (v) {
+        if (page !== route) return;
+        if (!v || !v.ok) { failure(v && v.error || '读取失败，请重新登录后重试'); return; }
+        show('feedback','已读取 · ' + new Date().toLocaleTimeString());
+        cb(v);
+      }).fail(function (_, reason) {
+        if (reason !== 'abort') failure(writing ? '未收到确认，请重新读取后核对。' : '读取失败，请检查模组或重新登录。');
+      }).always(function () {
+        pending = null;
+        writing = false;
+        el('config').inert = false;
+        el('config').classList.toggle('cw-working', false);
+      });
+  }
+  function records(id, header, rows, empty) {
+    var box = el(id);
+    box.textContent = rows.length ? '' : empty;
+    if (!rows.length) return;
+    [header].concat(rows).forEach(function (row, i) {
+      var line = document.createElement('div');
+      line.className = 'cw-record';
+      line.style.gridTemplateColumns = 'repeat(' + row.length + ',minmax(0,1fr))';
+      row.forEach(function (v) {
+        var cell = document.createElement(i ? 'span' : 'b');
+        cell.textContent = v == null || v === '' ? '--' : v;
+        line.appendChild(cell);
+      });
+      box.appendChild(line);
+    });
+  }
+  function applyRadio(key, value, label) {
+    var old = radioValues[key] && radioValues[key].value;
+    if (!old || !value) { show('feedback','请先选择有效的制式或频段'); return; }
+    if (old === value) { show('feedback','当前设置未变化'); return; }
+    if (!window.confirm('将' + label + '从 ' + old + ' 调整为 ' + value + '？可能导致断网。')) return;
+    requestConfig('apply',{key:key,value:value,previous:old,confirm:'1'}, function (v) {
+      radioValues[key].value = v.value;
+      if (key === 'mode_pref') {
+        el('mode').value = v.value;
+        show('modehint','模组当前设置 · ' + v.value);
+      }
+      show('feedback',label + '已通过模组回读核对，请等待网络重新注册。');
+    });
+  }
+  function renderLocks(locks) {
+    var box = el('locks');
+    box.textContent = '';
+    ['lte','5g'].forEach(function (key) {
+      var old = locks[key];
+      if (!old) return;
+      var row = document.createElement('div'), label = document.createElement('b'), info = document.createElement('small');
+      row.className = 'cw-bandrow cw-tools';
+      label.textContent = key === 'lte' ? '4G LTE' : '5G NR';
+      row.appendChild(label);
+      var fields = old.split(','), inputs = ['ARFCN','PCI'].map(function (title,i) {
+        var input = document.createElement('input');
+        input.type = 'number';
+        input.min = '0';
+        input.max = i ? (key === 'lte' ? '503' : '1007') : (key === 'lte' ? '262143' : '3279165');
+        input.setAttribute('aria-label',label.textContent + ' ' + title);
+        input.placeholder = title;
+        input.value = fields[i+1] || '';
+        row.appendChild(input);
+        return input;
+      });
+      function save(value) {
+        if (value === old) { show('feedback','小区锁定设置未变化'); return; }
+        var msg = value === '0' ? '解除锁定' : '锁定至 ARFCN ' + inputs[0].value + ' / PCI ' + inputs[1].value;
+        if (!window.confirm(label.textContent + ' ' + msg + '？锁定可能导致无法注册网络，请确保可以通过局域网管理设备。')) return;
+        requestConfig('cell',{key:key,previous:old,value:value,confirm:'1'},function (v) {
+          old = locks[key] = v.value;
+          fields = old.split(',');
+          inputs.forEach(function (input,i) { input.value = fields[i+1] || ''; });
+          updateLock();
+          show('feedback','已核对锁定参数，实际驻留小区请查看网络状态。');
+        });
+      }
+      button(row,'锁定小区',function () {
+        if (!inputs.every(function (input) { return /^\d+$/.test(input.value) && input.checkValidity(); })) {
+          show('feedback','请填写有效的 ARFCN 和 PCI'); return;
+        }
+        save('1,' + Number(inputs[0].value) + ',' + Number(inputs[1].value));
+      });
+      var unlock = button(row,'解除锁定',function () { save('0'); });
+      function updateLock() {
+        unlock.disabled = old === '0';
+        info.textContent = old === '0' ? '未锁定' : '当前锁定 · ' + fields[1] + ' / ' + fields[2];
+      }
+      updateLock();
+      row.appendChild(info);
+      box.appendChild(row);
+    });
+    if (!box.children.length) box.textContent = '未读取到支持的锁定格式，暂不开放写入。';
+  }
+  function renderRadio(info) {
+    radioValues = info;
+    var mode = info.mode_pref && info.mode_pref.value;
+    el('mode').value = mode || '';
+    el('mode').disabled = el('setmode').disabled = !mode;
+    show('modehint',mode ? '模组当前设置 · ' + mode : '未读取到制式');
+    var parent = el('bands');
+    parent.textContent = '';
+    [['lte_band','4G LTE','B'],['nr5g_band','5G SA','n'],['nsa_nr5g_band','5G NSA','n']].forEach(function (group) {
+      var key = group[0], field = info[key], row = document.createElement('div'), title = document.createElement('b');
+      row.className = 'cw-bandrow cw-tools';
+      parent.appendChild(row);
+      title.textContent = group[1];
+      row.appendChild(title);
+      if (!field || !field.allowed || !/^\d+(:\d+)*$/.test(field.value)) {
+        row.appendChild(document.createTextNode(field ? '模组返回 ' + field.value : '未上报'));
+        return;
+      }
+      var choices = field.allowed.split('/').filter(function (v) { return /^\d+$/.test(v); });
+      var selected = new Set(field.value.split(':'));
+      if (Array.from(selected).some(function (v) { return !choices.includes(v); })) {
+        row.appendChild(document.createTextNode('实际频段 ' + field.value + ' · 与型号资料不一致，请使用高级设置'));
+        return;
+      }
+      var buttons = choices.map(function (v) {
+        var b = button(row,group[2]+v,function () {
+          if (selected.has(v)) selected.delete(v); else selected.add(v);
+          b.setAttribute('aria-pressed', String(selected.has(v)));
+        });
+        b.setAttribute('aria-pressed', String(selected.has(v)));
+        return b;
+      });
+      button(row,'全选',function () {
+        selected = new Set(choices);
+        buttons.forEach(function (b) { b.setAttribute('aria-pressed','true'); });
+      });
+      button(row,'应用',function () {
+        applyRadio(key,choices.filter(function (v) { return selected.has(v); }).join(':'),group[1] + ' 频段');
+      }).className = 'cw-primary';
+    });
+  }
+  el('setmode').onclick = function () { applyRadio('mode_pref',el('mode').value,'网络制式'); };
+  el('scan').onclick = function () {
+    show('neighbors','等待模组返回邻区…');
+    requestConfig('neighbors',{},function (v) {
+      records('neighbors',['制式','ARFCN','PCI','RSRP (dBm)','RSRQ (dB)'],(Array.isArray(v.rows) ? v.rows : []).map(function (r) {
+        return [r.rat,r.arfcn,r.pci,r.rsrp,r.rsrq];
+      }),'模组未返回可识别的邻区');
+    });
+  };
+  function resetPass() {
+    clearing = false;
+    el('pass').value = '';
+    el('pass').disabled = false;
+    el('clearpass').setAttribute('aria-pressed','false');
+    show('clearpass','清除已保存密码');
+  }
+  function editSim(slot) {
+    editSlot = slot;
+    var s = savedDial['sim'+slot], second = slot === '2';
+    el('editsim').value = slot;
+    resetPass();
+    ['apnedit','user','pass','auth','save'].forEach(function (k) { el(k).disabled = !s; });
+    if (!s) {
+      el('apnedit').value = el('user').value = el('auth').value = '';
+      el('apnedit').placeholder = el('pass').placeholder = '';
+      el('clearpass').hidden = true;
+      show('inherithint','未确认当前卡槽，请重新读取或手动选择要编辑的卡槽。选择不会切卡。');
+      return;
+    }
+    el('apnedit').value = s.apn;
+    el('apnedit').placeholder = second ? '沿用卡 1 · ' + (savedDial.sim1.apn || '自动') : '运营商自动选择';
+    el('inherit').disabled = !second;
+    el('auth').value = s.auth;
+    el('user').value = s.username;
+    el('pass').placeholder = s.has_password ? '已设置，留空保留' : second ? '沿用卡 1' : '未设置';
+    el('clearpass').hidden = !s.has_password;
+    show('inherithint',second ? '卡 2 的空白项沿用卡 1。切换编辑对象不会切卡。' : 'APN 留空自动选择。未单独配置的卡 2 会沿用卡 1。');
+  }
+  function renderDial(d, slot) {
+    savedDial = d;
+    dirty = false;
+    var global = d.global === '1', connected = d.net && d.net.up;
+    show('global',d.global == null ? '全局状态未知' : global ? '全局已开启' : '全局已关闭');
+    show('active',d.slot ? '卡槽 ' + d.slot : '待核对');
+    show('dialiface',d.interface + (connected ? ' · 已连接' : connected === false ? ' · 未连接' : ' · 待确认'));
+    show('runtime',runtimeText(d.runtime));
+    show('dialhint',global ? '重拨使用已保存的参数，会短暂断网。' : '请先在全局设置中确认自动拨号开关。');
+    show('transport','数据接口 · ' + (d.transport || '--').toUpperCase() + '　建议 CID · ' + (d.suggested || '自动'));
+    el('redial').disabled = !global || d.enabled !== '1';
+    el('enabled').value = d.enabled;
+    el('protocol').value = d.pdp;
+    el('cid').value = d.cid;
+    el('editfields').disabled = false;
+    editSim(slot || String(d.slot || ''));
+  }
+  function loadConfig() {
+    if (pending || document.hidden) return;
+    var radio = route === '/network/setting';
+    configId = '';
+    dirty = false;
+    resetPass();
+    savedDial = null;
+    el('editfields').disabled = true;
+    el('scan').disabled = true;
+    if (radio) {
+      renderRadio({});
+      renderLocks({});
+      show('neighbors','手动扫描周边小区，不切换网络。');
+    } else {
+      el('editsim').value = el('apnedit').placeholder = el('pass').placeholder = '';
+      el('clearpass').hidden = true;
+      show('contexts','点击查询，读取模组实际使用的协议和 APN。');
+      ['apnedit','user','cid','auth','enabled','protocol'].forEach(function (k) { el(k).value = ''; });
+      ['global','active','dialiface','runtime','dialhint','transport','inherithint'].forEach(function (k) { show(k); });
+    }
+    requestConfig(radio ? 'radio' : 'dial',{},function (v) {
+      configId = v.id;
+      show('model',(v.model || '模组').toUpperCase());
+      if (radio) { renderRadio(v.radio || {}); renderLocks(v.locks || {}); el('scan').disabled = false; }
+      else renderDial(v.dial);
+    });
+  }
+  el('reread').onclick = function () {
+    if (!dirty || window.confirm('放弃未保存的修改并重新读取？')) loadConfig();
+  };
+  el('editsim').onchange = function () {
+    if (!savedDial) return;
+    if (dirty && !window.confirm('放弃当前未保存的拨号修改？')) { this.value = editSlot; return; }
+    renderDial(savedDial,this.value);
+  };
+  ['apnedit','user','pass','auth','enabled','protocol','cid'].forEach(function (k) {
+    el(k).oninput = el(k).onchange = function () { dirty = true; };
+  });
+  el('clearpass').onclick = function () {
+    if (clearing) resetPass();
+    else {
+      clearing = true;
+      el('pass').value = '';
+      el('pass').disabled = true;
+      this.setAttribute('aria-pressed','true');
+      show('clearpass','撤销清除密码');
+    }
+    dirty = true;
+  };
+  el('save').onclick = function () {
+    if (!savedDial || !editSlot) return;
+    var params = {slot:editSlot,enabled:el('enabled').value,apn:el('apnedit').value.trim(),cid:el('cid').value,
+      auth:el('auth').value,pdp:el('protocol').value,username:el('user').value,password:el('pass').value,
+      clear:clearing ? '1' : '0',confirm:'1'};
+    if (!params.pdp || !el('cid').checkValidity()) { show('feedback','请检查 PDP 类型和 CID'); return; }
+    if (!window.confirm('保存卡 ' + editSlot + ' 的接入参数及两卡共用的拨号设置？更改开关可能立即断网。')) return;
+    requestConfig('save',params,function (v) {
+      renderDial(v.dial,editSlot);
+      show('feedback','已保存并回读。接入参数将在下次拨号时使用。');
+    });
+  };
+  el('redial').onclick = function () {
+    if (dirty) { show('feedback','请先保存或撤销修改，再重新拨号。'); return; }
+    if (!window.confirm('使用已保存的设置重新拨号？网络将短暂中断。')) return;
+    requestConfig('redial',{confirm:'1'},function () {
+      show('feedback','已请求重拨，请稍后到网络状态核对连接。');
+      show('contexts','请在重拨后重新查询。');
+      show('dialiface','等待重新读取');
+      show('runtime','等待重新读取');
+    });
+  };
+  el('readcontexts').onclick = function () {
+    show('contexts','正在读取模组…');
+    requestConfig('contexts',{},function (v) {
+      var c = v.contexts;
+      records('contexts',['CID','协议','APN','激活状态'],(Array.isArray(c.rows) ? c.rows : []).map(function (r) {
+        return [r.cid,r.protocol,r.apn,{'0':'未激活','1':'已激活'}[r.active] || '未知'];
+      }),'暂无可用的 PDP 记录');
+      if (c.usb) show('transport','USB 端口模式 · ' + c.usb + '　建议 CID · ' + (savedDial.suggested || '自动'));
+    });
+  };
 
   function clearInbox() {
     inbox = [];
@@ -808,12 +1251,22 @@
   function resume() {
     if (document.hidden) return;
     if (live) poll();
+    if (!configId && (route === '/network/setting' || route === '/network/dial')) loadConfig();
     if (route === '/sms/center') loadInbox();
     if (route === '/system/upgrade' && !pending) readVersion();
   }
   function navigate() {
     var tab = tabs.find(function (a) { return a.hash === window.location.hash; }) || tabs[0];
     if (route === tab.hash.slice(1)) return;
+    if (writing || (dirty && !window.confirm('离开会放弃未保存的拨号设置，继续？'))) {
+      window.location.hash = '#' + route;
+      return;
+    }
+    configId = '';
+    dirty = false;
+    el('user').value = '';
+    savedDial = null;
+    resetPass();
     var wasLive = live, from = route;
     route = tab.hash.slice(1);
     var overview = route === '/overview', network = route === '/network/info', device = route === '/system/info';
@@ -837,8 +1290,13 @@
     el('at').hidden = route !== '/at';
     if (!live) show('model','蜂窝管理 · QModem');
     if (route !== '/at') el('log').textContent = '选择常用查询，或输入列表中的 AT 指令。';
-    if (route === '/network/setting') openTool('network');
-    if (route === '/network/dial') openTool('dial');
+    el('config').hidden = route !== '/network/setting' && route !== '/network/dial';
+    el('radioform').hidden = route !== '/network/setting';
+    el('dialform').hidden = route !== '/network/dial';
+    el('metrics').hidden = el('flows').hidden = !network;
+    el('grid').classList.toggle('cw-netgrid',network);
+    el('devicebox').hidden = network;
+    el('quality').hidden = el('cell').hidden = network || device;
     if (device) openTool('slots');
     if (wasLive && live) {
       if (!interval) poll();
@@ -847,7 +1305,7 @@
   }
   window.addEventListener('hashchange', navigate);
   el('refresh').onclick = function () {
-    if (!interval) nextProfile = 0;
+    if (route === '/network/info' || !interval) nextProfile = 0;
     poll();
   };
 

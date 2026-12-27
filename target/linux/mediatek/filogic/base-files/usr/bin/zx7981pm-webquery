@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Fixed read-only commands for the cellular Web view. Never execute browser-supplied AT text.
+# Fixed queries and validated radio preferences for the cellular Web view. Never execute browser-supplied AT text.
 . /usr/lib/zx7981pm-sim.sh
 SIM_AT_TRIES=1
 sim_lock_alive && exit 1
@@ -18,6 +18,78 @@ carrier_info() {
 		fibocom) query 'AT+GTCAINFO?' ;;
 	esac
 }
+# Only support the QModem commands known for the RM500U. Never pass free-form AT text.
+read_pref() {
+	query "AT+QNWPREFCFG=\"$1\"" | awk -F, -v k="$1" '
+		{gsub(/[[:space:]"]/, "")}
+		$1=="+QNWPREFCFG:" k && NF==2 && $2~/^[A-Z0-9:]+$/ {print $2; exit}'
+}
+radio_model() {
+	[ "$SIM_VENDOR" = quectel ] || return 1
+	case "$(sim_modem_model | tr A-Z a-z)" in rm500u-cn|rm500u-cnv|rm500u-ea) return 0 ;; esac
+	return 1
+}
+read_cell_lock() {
+	query "AT+QNWLOCK=\"common/$1\"" | awk -F, -v key="$1" '
+		{gsub(/[[:space:]"]/, "")}
+		$1=="+QNWLOCK:common/" key {
+			if (NF==2 && $2=="0") print "0"
+			if (NF==4 && $2=="1" && $3~/^[0-9]+$/ && $4~/^[0-9]+$/) print "1," $3 "," $4
+			exit
+		}'
+}
+apply_cell() {
+	radio_model && [ "$4" = "$SIM_AT_PORT" ] || return 1
+	case "$1" in lte|5g) ;; *) return 1 ;; esac
+	echo "$2" | grep -Eq '^(0|1,[0-9]{1,7},[0-9]{1,4})$' || return 1
+	old=$(read_cell_lock "$1")
+	[ -n "$old" ] && [ "$old" = "$3" ] || { echo STALE; return 1; }
+	sim_lock_alive && return 1
+	sim_at "AT+QNWLOCK=\"common/$1\",$2" 5 | grep -qx 'OK' || return 1
+	after=$(read_cell_lock "$1")
+	[ -n "$after" ] && echo "CELL $1 $after"
+}
+
+apply_pref() {
+	radio_model && [ "$4" = "$SIM_AT_PORT" ] || return 1
+	case "$1" in
+		mode_pref) case "$2" in AUTO|LTE|NR5G|LTE:NR5G) ;; *) return 1 ;; esac ;;
+		lte_band|nr5g_band|nsa_nr5g_band)
+			case "$2" in ''|*[!0-9:]*|:*|*:|*::*) return 1 ;; esac ;;
+		*) return 1 ;;
+	esac
+	old=$(read_pref "$1")
+	[ -n "$old" ] && [ "$old" = "$3" ] || { echo STALE; return 1; }
+	sim_lock_alive && return 1
+	sim_at "AT+QNWPREFCFG=\"$1\",$2" 5 | grep -qx 'OK' || return 1
+	after=$(read_pref "$1")
+	[ -n "$after" ] && echo "PREF $1 $after"
+}
+case "$1" in
+	slot) [ "$2" = "$SIM_AT_PORT" ] && sim_active_slot; exit $? ;;
+	radio)
+		radio_model || exit 1
+		for key in mode_pref lte_band nr5g_band nsa_nr5g_band; do
+			val=$(read_pref "$key")
+			[ -z "$val" ] || echo "PREF $key $val"
+		done
+		for key in lte 5g; do
+			val=$(read_cell_lock "$key")
+			[ -z "$val" ] || echo "CELL $key $val"
+		done
+		exit 0 ;;
+	cell) apply_cell "$2" "$3" "$4" "$5"; exit $? ;;
+	apply) apply_pref "$2" "$3" "$4" "$5"; exit $? ;;
+	neighbors)
+		radio_model || exit 1
+		query 'AT+QENG="neighbourcell"' | grep -E '^\+QENG: *"neighbourcell|^OK$'
+		exit $? ;;
+	contexts)
+		query 'AT+CGDCONT?' | grep '^+CGDCONT:'
+		query 'AT+CGACT?' | grep '^+CGACT:'
+		if radio_model; then query 'AT+QCFG="usbnet"' | grep '^+QCFG:'; fi
+		exit 0 ;;
+esac
 case "$1" in
 	profile)
 		# Only pass expected records to the status parser. No raw AT transcript in the overview.

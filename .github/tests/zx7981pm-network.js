@@ -20,18 +20,37 @@ try {
   const test = String.raw`#include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
+#include <ctype.h>
 struct json_object { int unused; };
+static int json_object_object_length(struct json_object *samples) { return 1; }
+typedef struct {const char *brand, *oui_brand, *os, *model, *hostname;} client_node_t;
+static const char *brand, *os;
+#define json_object_new_string(x) (x)
+static void json_object_object_add(struct json_object *obj, const char *k, const char *value) {
+    if (!strcmp(k, "os")) os=value;
+    if (!strcmp(k, "brand")) brand=value;
+}
+${part(ubus,'static int mac_product(', 'void all_users_callback(')}
+static void identity(const char *name, const char *model, const char *vendor, const char *reported,
+                     const char *want, const char *logo) {
+    client_node_t client = {"",vendor,reported,model,name};
+    os = brand = "";
+    add_client_identity(NULL, &client);
+    assert(!strcmp(os,want) && !strcmp(brand,logo));
+}
 static int json_object_object_get(struct json_object *samples, const char *name) {
     (void)samples;
     return strcmp(name, "wwan0") != 0;
 }
-${part(ubus,'static void get_default_route_device(', 'void append_default_devices(')}
+${part(ubus,'struct route_info {', 'void append_default_devices(')}
 static void check(const char *lines, int v6, const char *want) {
     FILE *fp = tmpfile();
     assert(fp && fputs(lines, fp) >= 0);
     rewind(fp);
     char out[16];
-    get_default_route_device(fp, v6, NULL, out);
+    get_default_route_device(fp, v6, NULL, out, &route6);
+    assert(route6.readable);
     assert(!strcmp(out, want));
 }
 int main(void) {
@@ -41,6 +60,23 @@ int main(void) {
     check("00000000000000000000000000000000 00 0 00 0 000000ff 0 0 00000003 eth2\n"
           "00000000000000000000000000000000 00 0 00 0 00000100 0 0 00000003 wwan1\n",1,"eth2");
     check("00000000000000000000000000000000 00 0 00 0 ffffffff 0 0 00200200 lo\n",1,"");
+    check("00000000000000000000000000000000 00 20010db8000000000000000000000000 38 fe800000000000000000000000000001 00000400 0 0 00000003 usb0\n",1,"usb0");
+    assert(route6.source_bits == 56 && route6.metric == 1024);
+    check("00000000000000000000000000000000 00 0 00 0 00000001 0 0 00000201 usb0\n",1,"");
+    assert(!route6.source_bits && !route6.metric);
+    char absent[16]="stale";
+    get_default_route_device(NULL,1,NULL,absent,&route6);
+    assert(!route6.readable && !*absent);
+    identity("OwnerMac-Pro","","","windows","macos","Apple");
+    identity("Work-MacBook-Air-2.local","","Apple","windows","macos","Apple");
+    identity("desktop","Macmini9,1","","","macos","Apple");
+    identity("iMac","","","macos","macos","Apple");
+    identity("MAC-01","","","windows","windows","");
+    identity("iPhone","","Apple","ios","ios","Apple");
+    identity("iPad","","Apple","","","Apple");
+    identity("Work-Mac-Pro","","Lenovo","windows","windows","Lenovo");
+    identity("MacBook-Pro","","","android","android","");
+    identity("DESKTOP-123","","","windows","windows","");
     return 0;
 }
 `;
@@ -73,6 +109,27 @@ panel.render_uplinks({default4:'wwan1',default6:'wwan1',monitor:'br-lan',list:[
 assert.equal(fields['out4-label'].textContent,'蜂窝 · sim');
 assert.equal(fields['out6-label'].textContent,'蜂窝 · simv6');
 assert.equal(fields.monitor.textContent,'br-lan');
+for (const [cell, expected] of [
+  [{pdp:'ip'}, /仅启用了 IPv4/], [{pdp:'ipv4v6'}, /已选双栈/],
+  [{client:'a',state:'pending'}, /正在连接/], [{client:'a',state:'disabled'}, /未启用/],
+  [{client:'a',default_route:false}, /已关闭默认路由/], [{}, /未检测到/]
+]) {
+  panel.render_uplinks({default4:'usb0',default6:'',cellular4:cell,list:[
+    {name:'lan',state:'up',l3_device:'br-lan',ipv6:['fd00::1/64']},
+    {name:'usb',state:'up',l3_device:'usb0',ipv6:['fe80::1/64']}]});
+  assert.match(fields['out6-label'].textContent,expected);
+  assert.notEqual(fields.out6.textContent,'usb0');
+}
+panel.render_uplinks({route6_readable:false});
+assert.equal(fields.out6.textContent,'读取失败');
+panel.render_uplinks({default6:'eth1',metric6:60000,source_bits6:56,cellular4:{pdp:'ip'}});
+assert.equal(fields.out6.textContent,'eth1');
+assert.match(fields['out6-label'].textContent,/源前缀 \/56.*60000/);
+panel.uplink_error();
+assert.equal(fields.out6.textContent,'—');
+assert.equal(fields.monitor.textContent,'—');
+panel.render_uplinks({default6:'',list:[{name:'wan6',state:'pending'}]});
+assert.match(fields['out6-label'].textContent,/WAN6 正在连接/);
 for (const page of ['work_mode','interfaces','ipv6']) {
   const script = part(read(view+page+'.htm'),'<script>', '</script>').slice(8)
     .replace(/<%\+fwx_network\/(\w+)%>/g, (_,name)=>name==='network_helpers'?'':read(view+name+'.htm'))

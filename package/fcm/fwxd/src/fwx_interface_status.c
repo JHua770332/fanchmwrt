@@ -242,6 +242,7 @@ static const char *read_status(struct interface_config *cfg, const char *name, j
     if (one) {
         json_object_array_add(rows, status_row(one, field(reply, "up") ? reply : NULL, devices));
     } else {
+        append_ipv6_uplink(*result, network, items);
         json *by_name = json_object_new_object();
         for (int i = 0; i < count(items); i++) {
             json *state = json_object_array_get_idx(items, i);

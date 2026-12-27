@@ -70,7 +70,17 @@
 #ni-ipv6 .v6-panel, #ni-ipv6 .fwx-list-toolbar { border-radius:12px }
 #ni-ipv6 .v6-head select { max-width:100%; min-width:0; width:auto; margin:0; height:36px }
 #ni-ipv6 .v6-head a { color:var(--v6-accent) }
-#ni-ipv6 #ni-path { font-size:15px; font-weight:600; margin:12px 0 4px; overflow-wrap:anywhere }
+#ni-ipv6 #ni-path { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:16px 0 10px; gap:10px }
+#ni-ipv6 #ni-path div { padding:12px 14px; border-radius:10px; border:1px solid var(--fwx-list-border); min-width:0; overflow-wrap:anywhere }
+#ni-ipv6 #ni-path span, #ni-ipv6 #ni-path small { display:block; color:var(--v6-muted); font-size:12px; line-height:1.5 }
+#ni-ipv6 #ni-path strong { display:block; font-size:17px; font-weight:600; line-height:1.4; margin:4px 0 }
+#ni-ipv6 #ni-path strong.ready { color:var(--v6-accent) }
+@media(max-width:680px) {
+    #ni-ipv6 #ni-path { grid-template-columns:1fr }
+    #ni-ipv6 #ni-path div { display:grid; grid-template-columns: minmax(86px,34%) 1fr; align-items:center; padding:9px 12px }
+    #ni-ipv6 #ni-path strong { margin:0; font-size:15px }
+    #ni-ipv6 #ni-path small { grid-column:2 }
+}
 #ni-ipv6 #ni-advice { line-height:1.65; color:var(--v6-muted); overflow-wrap:anywhere }
 #ni-ipv6 .v6-options.mobile { grid-template-columns:repeat(2,minmax(0,1fr)) }
 #ni-ipv6 .fwx-list-toolbar { flex-wrap:wrap }
@@ -114,6 +124,7 @@
             <div class="v6-side">
                 <h4 id="ni-wan-name">WAN</h4>
                 <dl>
+                    <dt>IPv6 客户端</dt><dd id="ni-wan-state"></dd>
                     <dt><%:IPv6 address%></dt><dd id="ni-wan-addresses"></dd>
                     <dt><%:IPv6-PD prefix%></dt><dd id="ni-wan-prefixes"></dd>
                     <dt><%:Default gateway%></dt><dd id="ni-wan-gateways"></dd>
@@ -174,6 +185,7 @@
 (function () {
     'use strict';
     <%+fwx_network/network_helpers%>
+    <%+fwx_network/uplink_status%>
     const errors = {
         upstream_changed:'蜂窝 IPv6 接口已变化，已重新读取上游列表，请重新选择。',
         modem_managed:'此接口的中继或前缀扩展由 QModem 管理，请在蜂窝拨号设置的高级选项中调整。',
@@ -198,6 +210,56 @@
     const radios = Array.from(by_id('settings').querySelectorAll('input[type="radio"]'));
     let current = null, busy = false, timer;
     const source = by_id('source');
+    function render_path(data) {
+        const path = by_id('path'), wan = data.wan, cell = data.cellular4 || {};
+        const global = values => list(values).some(ip => /^[23][0-9a-f]{3}:/i.test(ip));
+        const states = {up:'已连接', pending:'连接中', down:'未连接', unknown:'未检测到接口'};
+        const pdp = {ip:'仅 IPv4', ipv4v6:'IPv4 / IPv6', ipv6:'仅 IPv6'};
+        const tips = [];
+        path.replaceChildren();
+        function summary_card(label, value, detail, ready) {
+            const card = el('div');
+            card.append(el('span','',label), el('strong',ready ? 'ready' : '',value), el('small','',detail));
+            path.append(card);
+        }
+        const route = ipv6_route(data);
+        summary_card('IPv6 默认出口', route[0], route[1] || '系统默认路由', !!data.default6);
+        if (cell.name)
+            summary_card('蜂窝 PDP 配置', pdp[cell.pdp] || '未知', cell.name + ' · ' + data.default4);
+        else
+            summary_card('IPv4 默认出口', data.default4 || '无默认路由', '当前系统路由');
+        const local = list(data.lan.addresses).concat(list(data.lan.prefixes));
+        const assigned = global(local);
+        const ula = local.some(ip => /^f[cd][0-9a-f]{2}:/i.test(ip));
+        summary_card('LAN 侧 IPv6', assigned ? '有公网地址或前缀' : ula ? '仅本地地址' : '未见公网前缀',
+            data.lan.ra === 'relay' ? '中继模式 · 以终端为准' : assigned ? '已检测到全局单播地址或前缀' :
+                ula ? 'ULA 仅用于内网' : '尚未检测到公网分配', assigned);
+
+        if (data.route6_readable !== false && !data.default6 && cell.pdp === 'ip' && !cell.client)
+            tips.push('如需蜂窝 IPv6，请先确认套餐和模组支持双栈，再到「蜂窝拨号设置 → 高级设置」选择 IPv4/IPv6。保存并重新拨号可能短暂断网。');
+        else if (data.route6_readable !== false && !data.default6 && cell.pdp === 'ipv4v6' && !cell.client)
+            tips.push('请检查蜂窝拨号是否已应用，以及模组是否由其他拨号工具管理 IPv6。');
+        if (cell.client && data.upstream === 'wan')
+            tips.push('查看蜂窝地址与前缀，请在上方选择「蜂窝 · ' + cell.client + '」。');
+        if (wan.enabled && wan.default_route === false)
+            tips.push('所选上游已禁用默认路由。请检查高级网络设置中的 defaultroute。');
+        if (data.default6 && wan.device && data.default6 !== wan.device)
+            tips.push('当前 IPv6 出口与所选上游不同。');
+        if (data.upstream !== 'wan' && data.configurable)
+            tips.push('蜂窝中继由 QModem 的 RA Master 管理。');
+        if (data.mode === 1 && wan.state === 'up') {
+            if (global(wan.prefixes) && !assigned)
+                tips.push('已收到公网委派前缀，但 LAN 尚未分配，请检查前缀长度和分配来源。');
+            else if (!global(wan.prefixes) && global(wan.addresses))
+                tips.push('上游有公网地址，未见公网委派前缀。请确认运营商是否提供 IPv6-PD。');
+            else if (!global(wan.prefixes))
+                tips.push('所选上游尚未获得公网地址或公网委派前缀。');
+        }
+        by_id('advice').textContent = tips.join(' ');
+        by_id('wan-state').textContent = (wan.enabled === false ? '客户端未启用' : states[wan.state] || '未知') +
+            (wan.device ? ' · ' + wan.device : '');
+    }
+
     function render_source(data) {
         const mobile = data.upstream !== 'wan';
         const clients = list(data.mobile_clients);
@@ -208,21 +270,7 @@
         by_id('wan-name').textContent = mobile ? '蜂窝 · ' + data.upstream : 'WAN';
         radios[2].closest('label').hidden = mobile;
         radios[2].closest('.v6-options').classList.toggle('mobile', mobile);
-        const wan = data.wan;
-        by_id('path').textContent = 'IPv6 默认出口 · ' + (data.default6 || '暂无') +
-            '　当前上游网卡 · ' + (wan.device || '未连接');
-        const tips = [];
-        if (!clients.length)
-            tips.push('尚未发现 QModem 的 DHCPv6 接口。仅有 IPv4 拨号时，这里不会自动切换双栈。');
-        if (mobile)
-            tips.push('此处只调整路由器的 DHCPv6 客户端和 LAN 分配。蜂窝中继请在拨号设置中配置 RA Master。');
-        if (data.configurable && data.mode !== 0 && data.mode !== 2) {
-            const global = list(wan.addresses).some(ip => /^[23][0-9a-f]{3}:/i.test(ip));
-            if (list(wan.prefixes).length) tips.push('上游已下发前缀，可使用路由模式分配给局域网。');
-            else if (global) tips.push('上游已有公网地址，尚未获得委派前缀。请确认运营商是否提供 IPv6-PD。');
-            else tips.push('尚未检测到公网 IPv6 地址或委派前缀。');
-        }
-        by_id('advice').textContent = tips.join(' ');
+        render_path(data);
     }
 
     function sync_buttons() {
@@ -248,7 +296,7 @@
         target.classList.toggle('v6-empty', !lines.length);
     }
 
-    function render(data, keepSelection) {
+    function render(data) {
         if (!data || !Number.isInteger(data.mode) || !modes[data.mode] || !data.wan || !data.lan)
             throw Error(errors.load_failed);
         render_source(data);
@@ -267,32 +315,38 @@
             for (const key of ['ra','dhcpv6'])
                 by_id(side + '-' + key).textContent = services[data[side][key]] || '<%:Unknown%>';
         }
-        if (!keepSelection)
-            for (const input of radios) input.checked = Number(input.value) === current;
+        for (const input of radios) input.checked = Number(input.value) === current;
     }
 
     async function refresh(retries = 0, automatic = false) {
         if (busy) return;
         clearTimeout(timer);
+        if (automatic && (document.hidden || !by_id('save').disabled)) {
+            timer = setTimeout(() => refresh(retries, true), 15000);
+            return;
+        }
         busy = true;
         sync_buttons();
         if (!automatic) loading('<%:Loading...%>');
         try {
             const data = await rpc('get_ipv6_config', {upstream:source.value || 'wan'});
-            render(data, automatic);
-            if (retries && data.configurable)
-                timer = setTimeout(() => refresh(retries - 1, true), 4000);
+            render(data);
+            timer = setTimeout(() => refresh(Math.max(0, retries - 1), true), retries ? 4000 : 15000);
         } catch (e) {
             if (e.code === 'upstream_changed') {
                 source.value = 'wan';
                 timer = setTimeout(() => refresh(), 0);
             }
             if (!automatic || e.code === 'upstream_changed') {
-                by_id('path').textContent = '';
+                by_id('path').replaceChildren();
                 by_id('advice').textContent = '';
                 by_id('settings').hidden = by_id('overview').hidden = by_id('reason').hidden = true;
             }
-            show_error(e.message);
+            if (automatic && e.code !== 'upstream_changed') {
+                by_id('path').textContent = '状态更新失败，下方为上次读取结果。';
+                by_id('advice').textContent = '';
+                timer = setTimeout(() => refresh(0, true), 15000);
+            } else show_error(e.message);
         } finally {
             loading('');
             busy = false;
@@ -360,7 +414,11 @@
     by_id('confirm').onclick = () => dialog.close('confirm');
     source.onchange = by_id('refresh').onclick = () => refresh();
     by_id('save').onclick = save;
-    for (const input of radios) input.onchange = () => { clearTimeout(timer); sync_buttons(); };
+    for (const input of radios) input.onchange = () => {
+        clearTimeout(timer);
+        sync_buttons();
+        if (by_id('save').disabled) timer = setTimeout(() => refresh(0, true), 15000);
+    };
     window.addEventListener('pagehide', () => clearTimeout(timer), {once:true});
     refresh();
 })();

@@ -361,6 +361,7 @@
             const message = '<%:Status update failed. Retrying...%>';
             if (!pollError && !dialog.open) show_error(message);
             pollError = message;
+            uplink_error();
             for (const target of cells.values()) update_rates(target, null);
             if (dialog.open && mode === 'view') update_details();
         } finally {

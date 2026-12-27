@@ -2358,14 +2358,47 @@ static int pc_get_today_usage_by_mac(const char *target_mac,
     return -1;
 }
 
+/* An application's first HTTP User-Agent can describe a different OS.
+ * Match specific Mac product names, including owner-prefixed DHCP names.
+ * Never infer macOS from a MAC address, nickname or Apple OUI alone. */
+static int mac_product(const char *name)
+{
+    static const char *const products[] = {
+        "macbook", "macbookair", "macbookpro", "macmini", "macstudio", "macpro", "imac", "imacpro"
+    };
+    char text[128];
+    size_t n = 0;
+    for (; *name && *name != '.' && n < sizeof(text) - 1; name++) {
+        if (*name != '-' && *name != '_' && *name != ' ')
+            text[n++] = tolower((unsigned char)*name);
+    }
+    while (n && (isdigit((unsigned char)text[n - 1]) || text[n - 1] == ','))
+        n--;
+    text[n] = 0;
+    for (size_t i = 0; i < sizeof(products) / sizeof(products[0]); i++) {
+        size_t len = strlen(products[i]);
+        if (n >= len && !strcmp(text + n - len, products[i]))
+            return 1;
+    }
+    return 0;
+}
+
 static void add_client_identity(struct json_object *obj, const client_node_t *client)
 {
     const char *brand = client->brand[0] ? client->brand : client->oui_brand;
-
+    const char *os = client->os;
+    if ((!*os || !strcasecmp(os, "windows") || !strcasecmp(os, "linux")) &&
+        (mac_product(client->model) || ((!brand || !*brand || !strcasecmp(brand, "Apple")) &&
+                                       mac_product(client->hostname)))) {
+        brand = "Apple";
+        os = "macos";
+    }
+    if ((!brand || !*brand) && (!strcasecmp(os, "macos") || !strcasecmp(os, "ios")))
+        brand = "Apple";
     if (brand && brand[0])
         json_object_object_add(obj, "brand", json_object_new_string(brand));
-    if (client->os[0])
-        json_object_object_add(obj, "os", json_object_new_string(client->os));
+    if (*os)
+        json_object_object_add(obj, "os", json_object_new_string(os));
     if (client->model[0])
         json_object_object_add(obj, "model", json_object_new_string(client->model));
 }
@@ -6432,10 +6465,19 @@ static char default4[16], default6[16], monitored[16];
 static int64_t traffic_up[MAX_INTERFACE_TRAFFIC_POINTS], traffic_down[MAX_INTERFACE_TRAFFIC_POINTS];
 static int fixed_missing;
 
-static void get_default_route_device(FILE *fp, int ipv6, struct json_object *samples, char *device)
+struct route_info {
+    unsigned int metric, source_bits;
+    int readable;
+};
+static struct route_info route6;
+
+static void get_default_route_device(FILE *fp, int ipv6, struct json_object *samples, char *device,
+                                     struct route_info *info)
 {
     char line[512], name[16];
-    unsigned int best = 0;
+    unsigned int best = 0, source_bits = 0;
+    if (info)
+        *info = (struct route_info){0};
     device[0] = '\0';
     if (!fp)
         return;
@@ -6443,8 +6485,8 @@ static void get_default_route_device(FILE *fp, int ipv6, struct json_object *sam
         unsigned int metric, flags, dest, mask;
         if (ipv6) {
             char addr[33];
-            if (sscanf(line, "%32s %x %*s %*s %*s %x %*s %*s %x %15s",
-                       addr, &mask, &metric, &flags, name) != 5 ||
+            if (sscanf(line, "%32s %x %*s %x %*s %x %*s %*s %x %15s",
+                       addr, &mask, &source_bits, &metric, &flags, name) != 6 || source_bits > 128 ||
                 strcmp(addr, "00000000000000000000000000000000") || mask)
                 continue;
         } else if (sscanf(line, "%15s %x %*s %x %*s %*s %u %x",
@@ -6457,6 +6499,15 @@ static void get_default_route_device(FILE *fp, int ipv6, struct json_object *sam
             continue;
         best = metric;
         strcpy(device, name);
+        if (info) {
+            info->metric = metric;
+            info->source_bits = source_bits;
+        }
+    }
+    if (info) {
+        info->readable = !ferror(fp) && json_object_object_length(samples) > 0;
+        if (!info->readable)
+            device[0] = 0;
     }
     fclose(fp);
 }
@@ -6465,6 +6516,11 @@ void append_default_devices(struct json_object *data)
 {
     json_object_object_add(data, "default4", json_object_new_string(default4));
     json_object_object_add(data, "default6", json_object_new_string(default6));
+    json_object_object_add(data, "route6_readable", json_object_new_boolean(route6.readable));
+    if (*default6) {
+        json_object_object_add(data, "metric6", json_object_new_int64(route6.metric));
+        json_object_object_add(data, "source_bits6", json_object_new_int(route6.source_bits));
+    }
     json_object_object_add(data, "monitor", json_object_new_string(monitored));
 }
 
@@ -6507,8 +6563,8 @@ void collect_interface_traffic_rate(struct json_object *samples)
 {
     char pref[64];
     monitor_preference(pref, sizeof(pref));
-    get_default_route_device(fopen("/proc/net/route", "r"), 0, samples, default4);
-    get_default_route_device(fopen("/proc/net/ipv6_route", "r"), 1, samples, default6);
+    get_default_route_device(fopen("/proc/net/route", "r"), 0, samples, default4, NULL);
+    get_default_route_device(fopen("/proc/net/ipv6_route", "r"), 1, samples, default6, &route6);
     const char *name = *default4 ? default4 : default6;
     int fixed = strcmp(pref, "auto") != 0;
     fixed_missing = fixed && !json_object_object_get(samples, pref);

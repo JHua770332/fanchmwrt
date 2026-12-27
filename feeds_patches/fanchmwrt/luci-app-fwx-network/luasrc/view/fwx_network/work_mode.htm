@@ -17,6 +17,11 @@
 #ni-work .wm-choice em { margin-top:auto; color:var(--accent); font-style:normal; font-size:12px }
 #ni-work .wm-bottom { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-top:18px }
 #ni-work #ni-note { flex:1 1 260px; font-size:13px }
+#ni-work #ni-save { flex:none; white-space:nowrap }
+@media(max-width:650px) {
+    #ni-work #ni-save { width:100% }
+    #ni-work #ni-note { flex-basis:100% }
+}
 #ni-work #ni-tip { min-height:21px; font-size:13px }
 #ni-work [hidden] { display:none!important }
 #ni-work .fwx-list-toolbar { flex-wrap:wrap }
@@ -104,7 +109,7 @@
         if (polling || document.hidden) return;
         polling = true;
         try { render_uplinks(await rpc('get_interface_status')); }
-        catch (_) { for (const key of ['out4-label','out6-label']) by_id(key).textContent = '状态更新失败'; }
+        catch (_) { uplink_error(); }
         finally { polling = false; }
     }
     async function update(write) {

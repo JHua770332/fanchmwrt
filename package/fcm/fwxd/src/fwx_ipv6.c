@@ -106,6 +106,48 @@ static bool mobile_client(section *s)
            !eq(s->e.name, "wan") && !eq(s->e.name, "wan6");
 }
 
+/* Relate the running IPv4 uplink to its own QModem client. Other modems
+ * and the wired WAN6 may be configured but idle. Expose only the PDP type. */
+void append_ipv6_uplink(json *data, struct uci_package *network, json *items)
+{
+    const char *device = strval(data, "default4");
+    if (!*device)
+        return;
+    for (int i = 0; i < count(items); i++) {
+        json *state = json_object_array_get_idx(items, i);
+        if (!eq(strval(state, "l3_device"), device) || !json_object_get_boolean(field(state, "up")) ||
+            !count(field(state, "ipv4-address")))
+            continue;
+        section *s = uci_lookup_section(network->ctx, network, strval(state, "interface"));
+        const char *id = option(s, "modem_config");
+        if (!*id)
+            continue;
+        json *cell = json_object_new_object();
+        json_object_object_add(data, "cellular4", cell);
+        put_text(cell, "name", s->e.name);
+        struct uci_package *pkg = NULL;
+        if (!uci_load(network->ctx, "/etc/config/qmodem", &pkg)) {
+            section *modem = uci_lookup_section(network->ctx, pkg, id);
+            const char *pdp = option(modem, "pdp_type");
+            if (eq(pdp, "ip") || eq(pdp, "ipv4v6") || eq(pdp, "ipv6"))
+                put_text(cell, "pdp", pdp);
+        }
+        struct uci_element *e;
+        uci_foreach_element(&network->sections, e) {
+            section *client = uci_to_section(e);
+            if (!mobile_client(client) || !eq(opt(client, "modem_config"), id))
+                continue;
+            put_text(cell, "client", e->name);
+            json *child = find_by(items, "interface", e->name);
+            put_text(cell, "state", flag(client, "disabled", false) || !flag(client, "auto", true)
+                     ? "disabled" : interface_state_name(child));
+            json_object_object_add(cell, "default_route", json_object_new_boolean(flag(client, "defaultroute", true)));
+            break;
+        }
+        return;
+    }
+}
+
 static const char *load_ipv6(struct ipv6_config *v, json *req)
 {
     struct interface_config *cfg = &v->cfg;
@@ -291,6 +333,11 @@ static json *describe_ipv6(struct ipv6_config *v)
     put_text(data, "reason", v->blocked);
     put_text(data, "upstream", v->cellular ? v->source : "wan");
     append_default_devices(data);
+    append_ipv6_uplink(data, v->cfg.pkg[NETWORK], field(v->dump, "interface"));
+    put_text(wan, "state", interface_state_name(v->v6_state));
+    json_object_object_add(wan, "enabled", json_object_new_boolean(client_enabled(v)));
+    json_object_object_add(wan, "default_route", json_object_new_boolean(
+        flag(v->automatic ? v->wan : v->wan6, "defaultroute", true)));
     json *clients = array_field(data, "mobile_clients");
     struct uci_element *e;
     uci_foreach_element(&v->cfg.pkg[NETWORK]->sections, e) {
@@ -442,7 +489,11 @@ static const char *configure_wan(struct ipv6_config *v, enum ipv6_mode mode)
         if (!*device)
             return "no_device";
         client = new_section(v->cfg.pkg[NETWORK], "wan6", "interface");
-        if (!client || set_opt(client, "proto", "dhcpv6") || set_opt(client, "device", device))
+        /* A WAN6 created after enabling CPE must keep wired WAN on standby. */
+        bool cpe = fwx_uci_get_int_value(v->cfg.ctx, "fwx.network.cpe") == 1;
+        if (!client || set_opt(client, "proto", "dhcpv6") || set_opt(client, "device", device) ||
+            (cpe && eq(opt(v->wan, "metric"), CPE_BACKUP_METRIC) &&
+             (set_opt(client, "metric", CPE_BACKUP_METRIC) || set_opt(client, "fwx_saved_metric", "unset"))))
             return "save_failed";
     }
 

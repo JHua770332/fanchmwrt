@@ -9,6 +9,8 @@
 #include <json-c/json.h>
 #include "interface_config.h"
 
+#define CPE_BACKUP_METRIC "60000"
+
 typedef struct json_object json;
 typedef struct uci_section section;
 
@@ -159,6 +161,7 @@ static inline const char *interface_state_name(json *state)
     return json_object_get_boolean(field(state, "pending")) ? "pending" : "down";
 }
 
+void append_ipv6_uplink(json *data, struct uci_package *network, json *items);
 json *configured_static_interfaces(struct interface_config *cfg);
 json *netifd_interfaces(const char *name);
 void append_interface_ipv6(json *list, json *state, const struct ifaddrs *devices);

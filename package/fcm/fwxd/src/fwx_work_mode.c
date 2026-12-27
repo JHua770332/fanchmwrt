@@ -6,8 +6,6 @@
 
 /* CPE uses the existing gateway datapath. Leave all QModem-owned interfaces
  * alone so it can recreate them (including their original metrics) on hotplug. */
-#define BACKUP_METRIC "60000"
-
 static const char *adjust_wan(struct interface_config *cfg, section *s, bool enable)
 {
     if (!s || !visible(s))
@@ -15,17 +13,17 @@ static const char *adjust_wan(struct interface_config *cfg, section *s, bool ena
     const char *saved = opt(s, "fwx_saved_metric");
     const char *metric = opt(s, "metric");
     if (enable) {
-        if (cellular_interface(s) || *saved || eq(metric, BACKUP_METRIC))
+        if (cellular_interface(s) || *saved || eq(metric, CPE_BACKUP_METRIC))
             return NULL;
         if ((*metric && strspn(metric, "0123456789") != strlen(metric)) ||
             set_opt(s, "fwx_saved_metric", *metric ? metric : "unset") ||
-            set_opt(s, "metric", BACKUP_METRIC))
+            set_opt(s, "metric", CPE_BACKUP_METRIC))
             return "save_failed";
     } else {
         if (!*saved)
             return NULL;
         /* An edit in advanced mode takes precedence over our backup. */
-        if ((eq(metric, BACKUP_METRIC) && !cellular_interface(s) &&
+        if ((eq(metric, CPE_BACKUP_METRIC) && !cellular_interface(s) &&
              set_opt(s, "metric", eq(saved, "unset") ? NULL : saved)) ||
             set_opt(s, "fwx_saved_metric", NULL))
             return "save_failed";
@@ -59,7 +57,7 @@ static const char *change_profile(struct interface_config *cfg, section *setting
         uci_foreach_element(&net->sections, e) {
             section *s = uci_to_section(e);
             if (visible(s) && cellular_interface(s) && !eq(opt(s, "auto"), "0") &&
-                !eq(opt(s, "disabled"), "1") && strtoul(opt(s, "metric"), NULL, 10) >= 60000)
+                !eq(opt(s, "disabled"), "1") && strtoul(opt(s, "metric"), NULL, 10) >= strtoul(CPE_BACKUP_METRIC, NULL, 10))
                 return "metric_conflict";
         }
     }

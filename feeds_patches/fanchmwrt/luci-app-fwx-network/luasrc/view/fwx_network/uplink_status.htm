@@ -1,11 +1,44 @@
+    function ipv6_route(data) {
+        const cell = data.cellular4 || {};
+        if (data.route6_readable === false)
+            return ['读取失败', '无法读取系统路由，请刷新重试'];
+        if (data.default6) {
+            const detail = [];
+            if (data.source_bits6) detail.push('按源前缀 /' + data.source_bits6);
+            if (Number.isInteger(data.metric6)) detail.push('跃点数 ' + data.metric6);
+            return [data.default6, detail.join(' · ')];
+        }
+        if (cell.state === 'disabled') return ['无默认路由', '蜂窝 IPv6 客户端未启用'];
+        if (cell.default_route === false) return ['无默认路由', '蜂窝接口已关闭默认路由'];
+        if (cell.state === 'pending') return ['等待路由', '蜂窝 DHCPv6 正在连接'];
+        if (cell.state === 'down') return ['无默认路由', '蜂窝 IPv6 接口未连接'];
+        if (!cell.client && cell.pdp === 'ip') return ['无默认路由', '蜂窝拨号仅启用了 IPv4'];
+        if (!cell.client && cell.pdp === 'ipv4v6') return ['无默认路由', '已选双栈，未发现蜂窝 DHCPv6 接口'];
+        if (cell.client) return ['无默认路由', '蜂窝接口尚未获得默认路由'];
+        const wired = list(data.list).find(row => row.name === 'wan6' && !row.cellular);
+        const state = data.upstream === 'wan' && data.wan ? data.wan.state : wired && wired.state;
+        if (!cell.name && state === 'pending') return ['等待路由', '有线 WAN6 正在连接'];
+        if (!cell.name && state === 'down') return ['无默认路由', '有线 WAN6 未连接'];
+        return ['无默认路由', '系统未检测到 IPv6 默认出口'];
+    }
+
     function render_uplinks(data) {
         for (const family of [4,6]) {
             const dev = data['default' + family];
             const matches = list(data.list).filter(row => row.state === 'up' && row.l3_device === dev);
             const row = matches.find(row => (row.proto === 'dhcpv6') === (family === 6)) || matches[0];
-            by_id('out' + family).textContent = dev || '—';
-            by_id('out' + family + '-label').textContent = !dev ? '暂无默认路由' :
-                row ? (row.cellular ? '蜂窝 · ' : '') + row.name : '系统路由';
+            const route = family === 6 ? ipv6_route(data) : [dev || '无默认路由', dev ? '' : '系统未检测到 IPv4 默认出口'];
+            const label = !dev ? '' : row ? (row.cellular ? '蜂窝 · ' : '') + row.name : '系统路由';
+            by_id('out' + family).textContent = route[0];
+            by_id('out' + family + '-label').textContent = [label, route[1]].filter(Boolean).join(' · ');
         }
         by_id('monitor').textContent = data.monitor || '等待出口';
+    }
+
+    function uplink_error() {
+        for (const family of [4,6]) {
+            by_id('out' + family).textContent = '—';
+            by_id('out' + family + '-label').textContent = '状态更新失败，正在重试';
+        }
+        by_id('monitor').textContent = '—';
     }

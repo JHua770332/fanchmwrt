@@ -1,0 +1,8 @@
+--- user_detail.htm
++++ user_detail.htm
+@@ -214 +214 @@
+-			['<%:Operating system%>', identity.system, !identity.brand],
++			['<%:Operating system%>', identity.system, /^(macos|ios)$/i.test(identity.system) ? 'apple' : identity.system.toLowerCase()],
+@@ -230 +230 @@
+-			const icon = field[2] && client_identity.logo(identity.icon);
++			const icon = field[2] && client_identity.logo(field[2]);

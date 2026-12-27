@@ -165,7 +165,10 @@ reconnect() {
 		# redial 接收 modem-device 段名，可能与网络接口别名不同。
 		"$DIAL" redial "$MODEM" 8>&- 9>&- >/dev/null 2>&1 || log "重拨命令返回错误，继续检查蜂窝连通性"
 	fi
-	until=$(( $(sim_uptime) + 60 ))
+	# 智能 PDP 首次拨号有 60 秒观察期，给 IPv4 回退和 DHCP 留出时间。
+	local window=60
+	[ "$(uci -q get "qmodem.$MODEM.pdp_type")" != smart ] || window=150
+	until=$(( $(sim_uptime) + window ))
 	while [ "$(sim_uptime)" -lt "$until" ]; do
 		sleep 3
 		sim_online "$IFACE" && return 0

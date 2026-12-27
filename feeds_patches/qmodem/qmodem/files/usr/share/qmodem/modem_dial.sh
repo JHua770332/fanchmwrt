@@ -9,6 +9,7 @@ mkdir -p "${MODEM_RUNDIR}/${modem_config}_dir"
 log_file="${MODEM_RUNDIR}/${modem_config}_dir/dial_log"
 debug_subject="modem_dial"
 source "${SCRIPT_DIR}/generic.sh"
+. "${SCRIPT_DIR}/smart_pdp.sh"
 touch $log_file
 
 exec_pre_dial()
@@ -83,11 +84,11 @@ unlock_sim()
         res=$(at "$at_port" "AT+CPIN=\"$pin\"")
         case "$?" in
             0)
-                m_debug "unlock sim card with pin code $pin success"
+                m_debug "unlock sim card success"
                 ;;
             *)
                 echo $pin > $sim_lock_file
-                m_debug "info" "unlock sim card with pin code $pin failed,block try until nextboot"
+                m_debug "unlock sim card failed, blocked until next boot"
                 ;;
         esac
     fi
@@ -147,19 +148,13 @@ update_config()
     # 若旧配置仍为 ipv4v6, quectel-CM-M -4 -6 在 IPv4 拨通后要卡满 120s
     # IPv6 超时才会配地址 (表现为"联网很慢"), 这里对 fm150* 强制降为 IPv4 单栈。
     _dial_modem_name=$(uci -q get qmodem.$modem_config.name)
-    case "$_dial_modem_name" in
-        fm150*)
-            case "$pdp_type" in
-                ""|ipv4v6) pdp_type="ip" ;;
-            esac
-            ;;
-    esac
+    requested_pdp=$pdp_type
 
     config_get force_set_apn $modem_config force_set_apn
     config_get pdp_index $modem_config pdp_index
     [ -n "$pdp_index" ] && userset_pdp_index="1" || userset_pdp_index="0"
     config_get suggest_pdp_index $modem_config suggest_pdp_index
-    [ -z "$suggest_pdp_index"] && suggest_pdp_index=$(get_platform_suggest_pdp_index)
+    [ -z "$suggest_pdp_index" ] && suggest_pdp_index=$(get_platform_suggest_pdp_index)
     [ -z "$pdp_index" ] && pdp_index=$suggest_pdp_index
     config_get ra_master $modem_config ra_master
     config_get extend_prefix $modem_config extend_prefix
@@ -181,6 +176,7 @@ update_config()
         use_ubus_flag=""
     fi
     driver=$(get_driver)
+    pdp_select
     update_sim_slot
     case $sim_slot in
         unknown)
@@ -247,6 +243,8 @@ update_config()
 
 check_dial_prepare()
 {
+    sim_fullfill=0
+    config_fullfill=0
     cpin=$(at "$at_port" "AT+CPIN?")
     get_sim_status "$cpin"
     [ "$manufacturer" = "neoway" ] && {
@@ -356,34 +354,42 @@ check_ip()
         fi
 }
 
-append_to_fw_zone()
-{
-    local fw_zone=$1
-    local if_name=$2
-    source /etc/os-release
-    local os_version=${VERSION_ID:0:2}
-    if [ "$os_version" -le 21 ];then
-        has_ifname=0
-        origin_line=$(uci -q get firewall.@zone[${fw_zone}].network)
-        for i in $origin_line
-        do
-            if [ "$i" = "$if_name" ];then
-                has_ifname=1
-            fi
-        done
-        if [ -n "$origin_line" ] && [ "$has_ifname" -eq 0 ];then
-            uci set firewall.@zone[${fw_zone}].network="${origin_line} ${if_name}"
-        elif [ -z "$origin_line" ];then
-            uci set firewall.@zone[${fw_zone}].network="${if_name}"
-        fi
-    else
-        uci add_list firewall.@zone[${fw_zone}].network=${if_name}
-    fi
+# The WAN zone may be named or reordered. Never guess it by counting matches.
+wan_zone() {
+    local section match=""
+    for section in $(uci -q show firewall | sed -n 's/^firewall\.\([^.]*\)=zone$/\1/p'); do
+        [ "$(uci -q get "firewall.$section.name")" = wan ] || continue
+        [ -z "$match" ] || return 1
+        match=$section
+    done
+    [ -n "$match" ] || return 1
+    printf '%s' "$match"
+}
+
+append_to_fw_zone() {
+    local key="firewall.$1.network" ifname=$2
+    case " $(uci -q get "$key") " in
+        *" $ifname "*) return 0 ;;
+    esac
+    uci -q add_list "$key=$ifname" || return 1
+    firewall_reload_flag=1
 }
 
 set_if()
 {
-    fw_reload_flag=0
+    local zone name v6_device ethernet_check
+    firewall_reload_flag=0
+    case "$interface_name" in
+        ""|lan|wan|wan6|loopback|*[!A-Za-z0-9_]*) m_debug "invalid modem interface alias"; return 1 ;;
+    esac
+    for name in "$interface_name" "$interface6_name"; do
+        if uci -q get "network.$name" >/dev/null &&
+            [ "$(uci -q get "network.$name.modem_config")" != "$modem_config" ]; then
+            m_debug "modem interface alias already in use: $name"
+            return 1
+        fi
+    done
+    zone=$(wan_zone) || { m_debug "cannot identify WAN firewall zone"; return 1; }
     dhcp_reload_flag=0
     network_reload_flag=0
     #check if exist
@@ -412,7 +418,7 @@ set_if()
             ;;
     esac
     case $pdp_type in
-        "ip")
+        ""|"ip")
             env4="1"
             env6="0"
             ;;
@@ -420,38 +426,52 @@ set_if()
             env4="0"
             env6="1"
             ;;
-        "ipv4v6")
+        *)
             env4="1"
             env6="1"
             ;;
     esac
+    set_modem_netcard=$modem_netcard
+    ethernet_check=$(handle_5gethernet)
+    if [ -n "$ethernet_check" ] && [ -n "$ethernet_5g" ] && [ -d "/sys/class/net/$ethernet_5g" ]; then
+        set_modem_netcard=$ethernet_5g
+    fi
+    case "$set_modem_netcard" in
+        ""|[-.]*|*[!a-zA-Z0-9_.-]*|lo|br-lan) m_debug "invalid modem netcard"; return 1 ;;
+    esac
+    set_led "net" "$modem_config" "$set_modem_netcard"
+    # An @parent alias waits for the IPv4 lease. Start DHCPv6 independently
+    # for an IPv6-only carrier, preserving existing manual dual-stack behavior.
+    v6_device="@$interface_name"
+    if [ "$env4" = 0 ] || [ "$pdp_reason" = trial ]; then
+        v6_device=$set_modem_netcard
+    fi
+    if [ "$env4" = 1 ]; then append_to_fw_zone "$zone" "$interface_name" || return 1; fi
+    if [ "$env6" = 1 ]; then append_to_fw_zone "$zone" "$interface6_name" || return 1; fi
+    if [ "$firewall_reload_flag" = 1 ]; then
+        uci commit firewall && /etc/init.d/firewall reload || return 1
+    fi
     interface=$(uci -q get network.$interface_name)
     interfacev6=$(uci -q get network.$interface6_name)
     if [ "$env4" -eq 1 ];then
-        if [ -z "$ineterface" ];then
-            uci set network.${interface_name}=interface
-            uci set network.${interface_name}.modem_config="${modem_config}"
-            uci set network.${interface_name}.proto="${proto}"
-            uci set network.${interface_name}.defaultroute='1'
-            uci set network.${interface_name}.metric="${metric}"
-            uci del network.${interface_name}.dns
-            if [ -n "$dns_list" ];then
-                uci set network.${interface_name}.peerdns='0'
-                for dns in $dns_list;do
-                    uci add_list network.${interface_name}.dns="${dns}"
-                done
-            else
-                uci del network.${interface_name}.peerdns
-            fi
-            local num=$(uci show firewall | grep "name='wan'" | wc -l)
-            local wwan_num=$(uci -q get firewall.@zone[$num].network | grep -w "${interface_name}" | wc -l)
-            if [ "$wwan_num" = "0" ]; then
-                append_to_fw_zone $num ${interface_name}
-            fi
-            network_reload_flag=1
-            firewall_reload_flag=1
-            m_debug "create interface $interface_name with proto $proto and metric $metric"
+        uci set network.${interface_name}=interface
+        uci set network.${interface_name}.modem_config="${modem_config}"
+        uci set network.${interface_name}.device="$set_modem_netcard"
+        uci set network.${interface_name}.ifname="$set_modem_netcard"
+        uci set network.${interface_name}.proto="${proto}"
+        uci set network.${interface_name}.defaultroute='1'
+        uci set network.${interface_name}.metric="${metric}"
+        uci del network.${interface_name}.dns
+        if [ -n "$dns_list" ];then
+            uci set network.${interface_name}.peerdns='0'
+            for dns in $dns_list;do
+                uci add_list network.${interface_name}.dns="${dns}"
+            done
+        else
+            uci del network.${interface_name}.peerdns
         fi
+        network_reload_flag=1
+        m_debug "create interface $interface_name with proto $proto and metric $metric"
     else
         if [ -n "$interface" ];then
             uci delete network.${interface_name}
@@ -461,22 +481,22 @@ set_if()
     fi
     if [ "$env6" -eq 1 ];then
         if [ -z "$interfacev6" ];then
-            uci set network.lan.ipv6='1'
-            uci set network.lan.ip6assign='64'
+            if [ "$requested_pdp" != smart ]; then
+                uci set network.lan.ipv6='1'
+                uci set network.lan.ip6assign='64'
+            fi
             uci set network.${interface6_name}='interface'
             uci set network.${interface6_name}.modem_config="${modem_config}"
             uci set network.${interface6_name}.proto="${protov6}"
-            uci set network.${interface6_name}.ifname="@${interface_name}"
-            uci set network.${interface6_name}.device="@${interface_name}"
             uci set network.${interface6_name}.metric="${metric}"
             
-            local wwan6_num=$(uci -q get firewall.@zone[$num].network | grep -w "${interface6_name}" | wc -l)
-            if [ "$wwan6_num" = "0" ]; then
-                append_to_fw_zone $num ${interface6_name}
-            fi
             network_reload_flag=1
-            firewall_reload_flag=1
             m_debug "create interface $interface6_name with proto $protov6 and metric $metric"
+        fi
+        if [ "$(uci -q get network.$interface6_name.device)" != "$v6_device" ]; then
+            uci set network.${interface6_name}.ifname="$v6_device"
+            uci set network.${interface6_name}.device="$v6_device"
+            network_reload_flag=1
         fi
         if [ "$ra_master" = "1" ];then
             uci set dhcp.${interface6_name}='dhcp'
@@ -517,54 +537,19 @@ set_if()
     
     if [ "$network_reload_flag" -eq 1 ];then
         uci commit network
-        ifup ${interface_name}
-        ifup ${interface6_name}
+        [ "$env4" != 1 ] || ifup "$interface_name"
+        if [ "$env6" = 1 ] && [ "$(uci -q get "network.$interface6_name.disabled")" != 1 ] &&
+           [ "$(uci -q get "network.$interface6_name.auto")" != 0 ]; then
+            ifup "$interface6_name"
+        fi
         m_debug "network reload"
-    fi
-    if [ "$firewall_reload_flag" -eq 1 ];then
-        uci commit firewall
-        /etc/init.d/firewall restart
-        m_debug "firewall reload"
     fi
     if [ "$dhcp_reload_flag" -eq 1 ];then
         uci commit dhcp
-        /etc/init.d/dhcp restart
+        /etc/init.d/odhcpd reload
         m_debug "dhcp reload"
     fi
-
-
-    set_modem_netcard=$modem_netcard
-    if [ -z "$set_modem_netcard" ];then
-        m_debug "no netcard found"
-    fi
-    ethernet_check=$(handle_5gethernet)
-    if [ -n "$ethernet_check" ] && [ -n "/sys/class/net/$ethernet_5g" ] && [ -n "$ethernet_5g" ];then
-        set_modem_netcard=$ethernet_5g
-    fi
-    #set led
-    set_led "net" $modem_config $set_modem_netcard
-    origin_netcard=$(uci -q get network.$interface_name.ifname)
-    origin_device=$(uci -q get network.$interface_name.device)
-    origin_metric=$(uci -q get network.$interface_name.metric)
-    origin_proto=$(uci -q get network.$interface_name.proto)
-    if [ "$origin_netcard" == "$set_modem_netcard" ] && [ "$origin_device" == "$set_modem_netcard" ] && [ "$origin_metric" == "$metric" ] && [ "$origin_proto" == "$proto" ];then
-        m_debug "interface $interface_name already set to $set_modem_netcard"
-    else
-        uci set network.${interface_name}.ifname="${set_modem_netcard}"
-        uci set network.${interface_name}.device="${set_modem_netcard}"
-        uci set network.${interface_name}.modem_config="${modem_config}"
-        if [ "$env4" -eq 1 ];then
-            uci set network.${interface_name}.proto="${proto}"
-            uci set network.${interface_name}.metric="${metric}"
-        fi
-        if [ "$env6" -eq 1 ];then
-            uci set network.${interface6_name}.proto="${protov6}"
-            uci set network.${interface6_name}.metric="${metric}"
-        fi
-        uci commit network
-        ifup ${interface_name}
-        m_debug "set interface $interface_name to $set_modem_netcard"
-    fi
+    return 0
 }
 
 flush_if()
@@ -607,9 +592,12 @@ dial(){
         check_dial_prepare
         dial_prepare=$?
     done
-    set_if
+    # Cover modem Ethernet discovery too, without counting it toward the trial.
+    if [ "$pdp_reason" = trial ]; then pdp_start; fi
+    set_if || return 1
     m_debug "dialing $modem_path driver $driver"
     exec_pre_dial $modem_config
+    pdp_start
     case $driver in
         "qmi")
             qmi_dial
@@ -740,66 +728,32 @@ mhi_dial()
 
 qmi_dial()
 {
-    cmd_line="quectel-CM"
-    [ -e "/usr/bin/quectel-CM-M" ] && cmd_line="quectel-CM-M" && tom_modified=1
-    case $pdp_type in
-        "ip") cmd_line="$cmd_line -4" ;;
-        "ipv6") cmd_line="$cmd_line -6" ;;
-        "ipv4v6") cmd_line="$cmd_line -4 -6" ;;
-        *) cmd_line="$cmd_line -4 -6" ;;
-    esac
-
-    if [ "$network_bridge" = "1" ]; then
-        cmd_line="$cmd_line -b"
+    local cm_bin=quectel-CM qmi_if="$modem_netcard"
+    [ ! -e /usr/bin/quectel-CM-M ] || cm_bin=quectel-CM-M
+    set --
+    [ "$network_bridge" != 1 ] || set -- "$@" -b
+    if [ -n "$pdp_index" ] && [ "$userset_pdp_index" = 1 ]; then
+        set -- "$@" -n "$pdp_index"
     fi
-    if [ -n "$pdp_index" ] && [ "$userset_pdp_index" = "1" ]; then
-        cmd_line="$cmd_line -n $pdp_index"
-    fi
-    if [ "$manufacturer" = "telit" ] && [ "$force_set_apn" != "1" ];then
+    if [ "$manufacturer" = telit ] && [ "$force_set_apn" != 1 ]; then
         m_debug 'please use force apn set for telit modem'
     fi
-    if [ -n "$apn" ]; then
-        cmd_line="$cmd_line -s $apn"
+    [ -z "$apn" ] || set -- "$@" -s "$apn"
+    [ -z "$username" ] || set -- "$@" "$username"
+    [ -z "$password" ] || set -- "$@" "$password"
+    case "$auth" in ""|none) ;; *) set -- "$@" "$auth" ;; esac
+    case "$qmi_if" in
+        wwan*) qmi_if=${qmi_if%%_*} ;;
+        rmnet*) qmi_if=${qmi_if%%.*} ;;
+    esac
+    [ -z "$qmi_if" ] || set -- "$@" -i "$qmi_if"
+    [ "$en_bridge" != 1 ] || set -- "$@" -b
+    [ "$do_not_add_dns" != 1 ] || set -- "$@" -D
+    if [ "$cm_bin" = quectel-CM-M ]; then
+        [ -z "$metric" ] || set -- "$@" -d -M "$metric"
+        [ "$force_set_apn" != 1 ] || set -- "$@" -F
     fi
-    if [ -n "$username" ]; then
-        cmd_line="$cmd_line $username"
-    fi
-    if [ -n "$password" ]; then
-        cmd_line="$cmd_line $password"
-    fi
-    if [ "$auth" != "none" ]; then
-        cmd_line="$cmd_line $auth"
-    fi
-    if [ -n "$modem_netcard" ]; then
-    qmi_if=$modem_netcard
-    #if is wwan* ,use the first part of the name
-    if  [[ "$modem_netcard" = "wwan"* ]];then
-        qmi_if=$(echo "$modem_netcard" | cut -d_ -f1)
-    fi
-    #if is rmnet* ,use the first part of the name
-    if [[ "$modem_netcard" = "rmnet"* ]];then
-        qmi_if=$(echo "$modem_netcard" | cut -d. -f1)
-    fi
-        cmd_line="${cmd_line} -i ${qmi_if}"
-    fi
-    if [ "$en_bridge" = "1" ];then
-        cmd_line="${cmd_line} -b"
-    fi
-    if [ "$do_not_add_dns" = "1" ];then
-        cmd_line="${cmd_line} -D"
-    fi
-    if [ -e "/usr/bin/quectel-CM-M" ];then
-        [ -n "$metric" ] && cmd_line="$cmd_line -d -M $metric"
-        [ "$force_set_apn" == "1" ] && cmd_line="$cmd_line -F"
-    else
-        [ -n "$metric" ] && cmd_line="$cmd_line"
-    fi
-    cmd_line="$cmd_line -f $log_file"
-    while true; do
-        m_debug "dialing: $cmd_line"
-        $cmd_line
-        m_debug "quectel-CM exited, retrying dial"
-    done
+    pdp_run_cm "$@" -f "$log_file"
 }
 
 at_dial()
@@ -810,7 +764,7 @@ at_dial()
     [ -n "$apn" ] && apn_append=",\"$apn\"" || apn_append=""
     local at_command='AT+COPS=0,0'
     tmp=$(at "${at_port}" "${at_command}")
-    pdp_type=$(echo $pdp_type | tr 'a-z' 'A-Z')
+    local pdp_type="$(echo "$pdp_type" | tr 'a-z' 'A-Z')"
     case $manufacturer in
         "quectel")
             [ "$donot_nat" = "1" ] && nat_cfg="AT+QCFG=\"nat\",0" || nat_cfg="AT+QCFG=\"nat\",1"
@@ -973,7 +927,7 @@ at_dial()
             ;;
     esac
 	m_debug "dialing: vendor:$manufacturer; platform:$platform; driver:$driver; apn:$apn; command:$at_command pdp_index:$pdp_index"
-    m_debug "dial_cmd: $at_command; cgdcont_cmd: $cgdcont_command; ppp_auth_cmd: $ppp_auth_command"
+    m_debug "dial_cmd: $at_command; PDP: $pdp_type"
 	case $driver in
         "mtk_pcie")
             mbim_port=$(echo "$at_port" | sed 's/at/mbim/g')
@@ -1238,6 +1192,12 @@ at_dial_monitor()
     ipv6_cache=$ipv6
     sleep 5
     while true; do
+        if pdp_fallback_due; then
+            ecm_hang
+            pdp_fallback
+            at_dial
+            sleep 5
+        fi
         check_ip
         case $connection_status in
             0)
@@ -1259,13 +1219,13 @@ at_dial_monitor()
                     ipv6_cache=$ipv6
                 fi
 
-                pdp_type=$(echo $pdp_type | tr 'A-Z' 'a-z')
                 if [ "$pdp_type" = "ipv4v6" ]; then
                     local ifup_time=$(ubus call network.interface.$interface6_name status 2>/dev/null | jsonfilter -e '@.uptime' 2>/dev/null || echo 0)
                     local origin_device=$(uci -q get network.$interface_name.device 2>/dev/null || echo "")
-                    [ "$ifup_time" -lt 5 ] && continue
-                    rdisc6 $origin_device &
-                    ndisc6 fe80::1 $origin_device &
+                    if [ -n "$origin_device" ] && [ "${ifup_time:-0}" -ge 5 ]; then
+                        rdisc6 "$origin_device" &
+                        ndisc6 fe80::1 "$origin_device" &
+                    fi
                 fi
                 sleep 15
                 ;;

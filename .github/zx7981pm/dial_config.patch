@@ -1,0 +1,11 @@
+--- dial_config.lua
++++ dial_config.lua
+@@ -102,3 +102,7 @@
+ pdp_type= s:taboption("advanced", ListValue, "pdp_type", translate("PDP Type"))
+-pdp_type.default = "ipv4v6"
++local fm150 = (uci:get("qmodem", arg[1], "name") or ""):lower():match("^fm150")
++pdp_type.default = fm150 and "ip" or "smart"
++pdp_type:value("smart", "智能双栈（推荐）")
++pdp_type.description = fm150 and "FM150 兼容保护：智能或双栈模式按 IPv4 拨号，避免长时间等待。"
++    or "智能双栈先尝试 IPv4/IPv6。两端均无可用地址和默认路由时，观察至少 60 秒后仅回退一次。保存并应用后，在拨号概览中重新拨号生效，连接会短暂中断。"
+ pdp_type.rmempty = false

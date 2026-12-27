@@ -1,0 +1,11 @@
+--- dial_overview.lua
++++ dial_overview.lua
+@@ -62,3 +62,7 @@
+     local pdp_type = (Value.cfgvalue(t, n) or "")
+-    if pdp_type == "ipv4v6" then
++    if pdp_type == "smart" then
++        return "智能双栈"
++    elseif pdp_type == "ip" then
++        return "IPv4"
++    elseif pdp_type == "ipv4v6" then
+         pdp_type = translate("IPv4/IPv6")

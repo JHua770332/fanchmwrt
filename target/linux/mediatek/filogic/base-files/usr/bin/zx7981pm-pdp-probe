@@ -1,0 +1,63 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# On-demand only. The LuCI controller verifies the selected QModem section.
+# Never consult the system's preferred WAN or accept a user-supplied target.
+set -f
+dev=$1
+case "$dev" in ""|[-.]*|*[!A-Za-z0-9_.-]*|lo|br-lan) exit 1 ;; esac
+[ "${#dev}" -le 15 ] || exit 1
+
+probe() {
+    local family="$1" pingbin target addr routes reply latency public result
+    addr=$(ip -o "-$family" addr show dev "$dev" scope global 2>/dev/null |
+        awk -v family="$family" '!/tentative|dadfailed|deprecated/ &&
+        ((family==4 && $3=="inet" && $4 !~ /^(0\.|169\.254\.)/) ||
+         (family==6 && $3=="inet6" && $4 ~ /^[23][[:xdigit:]][[:xdigit:]][[:xdigit:]]:/)) {
+            split($4,a,"/"); print a[1]; exit
+        }')
+    result=no_address
+    if [ -n "$addr" ]; then
+        routes=$(ip "-$family" route show table all dev "$dev" 2>/dev/null)
+        result=no_route
+        if printf '%s\n' "$routes" | grep -E '^default( |$)' | grep -qv linkdown; then
+            if [ "$family" = 4 ]; then
+                pingbin=ping
+                set -- 223.5.5.5 119.29.29.29
+            else
+                pingbin=ping6
+                set -- 2400:3200::1 2402:4e00::
+            fi
+            for target in "$@"; do
+                reply=$("$pingbin" -c 1 -W 2 -I "$dev" "$target" 2>/dev/null) || continue
+                latency=$(printf '%s\n' "$reply" | sed -n 's/.*time[=<] *\([0-9.]*\) *ms.*/\1/p' | head -n1)
+                break
+            done
+            # Refuse a device bind failure, redirects, insecure TLS and proxy environment variables.
+            public=$(curl -q "-$family" --interface "if!$dev" --noproxy '*' -fsS --connect-timeout 3 \
+                --max-time 5 --max-filesize 64 --write-out '|%{http_code}' https://api64.ipify.org 2>/dev/null) || public=""
+            case "$public" in *'|200') public=${public%|200} ;; *) public="" ;; esac
+            case "$family:$public" in
+                4:*[!0-9.]*|6:*[!a-fA-F0-9:]*|4:|6:) public="" ;;
+            esac
+            # The controller additionally validates the address with luci.ip.
+            if [ -n "$latency" ]; then result=ping
+            elif [ -n "$public" ]; then result=https
+            else result=unconfirmed; fi
+        fi
+    fi
+    jq -cn --arg family "$family" --arg local "$addr" --arg public "$public" \
+        --arg latency "$latency" --arg state "$result" --arg target "$target" \
+        '{family:$family,address:$local,public:$public,latency:$latency,state:$state,target:$target}'
+}
+
+exec 9>/var/lock/zx7981pm-pdp-probe.lock
+flock -n 9 || { echo '{"busy":true}'; exit 0; }
+umask 077
+tmp=$(mktemp -d /tmp/pdp-probe.XXXXXX) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+probe 4 > "$tmp/4" &
+p4=$!
+probe 6 > "$tmp/6" &
+p6=$!
+wait "$p4" && wait "$p6" || exit 1
+jq -cs 'if length == 2 then {v4:.[0],v6:.[1]} else error("incomplete") end' "$tmp/4" "$tmp/6"

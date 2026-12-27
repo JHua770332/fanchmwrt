@@ -8,6 +8,8 @@
             if (Number.isInteger(data.metric6)) detail.push('跃点数 ' + data.metric6);
             return [data.default6, detail.join(' · ')];
         }
+        if (cell.reason === 'fallback') return ['无默认路由', '智能双栈已回退到 IPv4'];
+        if (cell.reason === 'compat') return ['无默认路由', '模组兼容模式 · 仅 IPv4'];
         if (cell.state === 'disabled') return ['无默认路由', '蜂窝 IPv6 客户端未启用'];
         if (cell.default_route === false) return ['无默认路由', '蜂窝接口已关闭默认路由'];
         if (cell.state === 'pending') return ['等待路由', '蜂窝 DHCPv6 正在连接'];

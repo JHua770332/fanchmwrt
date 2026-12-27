@@ -527,7 +527,7 @@ add()
         #   requestSetupDataCall 会卡满 120s 超时 (err=110), 之后才配 IP/路由,
         #   导致 wwan0 延迟约 2 分钟才 ifup, 且随后每 60s NO_EFFECT 重试。
         #   改为 ip 后 quectel-CM-M 只带 -4, IPv4 拨通即配地址 (秒级上网)。
-        default_pdp_type="ipv4v6"
+        default_pdp_type="smart"
         case "$modem_name" in
             fm150*) default_pdp_type="ip" ;;
         esac

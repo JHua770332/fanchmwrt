@@ -93,6 +93,21 @@
     --fwx-list-border:var(--fwx-glass-edge);
     --fwx-list-dialog:var(--fwx-glass-menu);
 }
+#ni-ipv6 .probe-info { color:var(--v6-muted); line-height:1.65; overflow-wrap:anywhere; margin-top:8px }
+#ni-ipv6 .probe-label { display:flex; align-items:center; justify-content:space-between; gap:10px }
+#ni-ipv6 .probe-label strong { font-size:16px; font-weight:600 }
+#ni-ipv6 .probe-label span { color:var(--v6-muted); font-size:13px }
+#ni-ipv6 .probe-label .online { color:var(--v6-accent) }
+#ni-ipv6 .probe-actions { display:flex; gap:8px; align-items:center; min-width:0; flex-wrap:wrap }
+#ni-ipv6 #ni-probe-go { margin:0; white-space:nowrap; width:auto; min-height:36px; min-width:96px; flex:none }
+#ni-ipv6 #ni-probe-note { font-size:12px; margin-top:12px }
+@media(max-width:540px) {
+    #ni-ipv6 .probe-actions { width:100% }
+    #ni-ipv6 .probe-actions select { flex:1 1 162px; width:162px }
+}
+@media(max-width:375px) {
+    #ni-ipv6 .probe-actions select, #ni-ipv6 #ni-probe-go { width:100% }
+}
 </style>
 <section id="ni-ipv6" class="fwx-list-page fwx-list-responsive">
     <div class="fwx-list-toolbar">
@@ -112,6 +127,19 @@
         </div>
         <div id="ni-path"></div>
         <div id="ni-advice"></div>
+    </div>
+    <div class="fwx-list-card v6-panel" id="ni-probe" hidden>
+        <div class="v6-head">
+            <h3 class="v6-title">蜂窝联网检测</h3>
+            <div class="probe-actions">
+                <select id="ni-probe-modem" class="fwx-list-input" aria-label="检测模组"></select>
+                <button type="button" class="cbi-button cbi-button-add" id="ni-probe-go">开始检测</button>
+            </div>
+        </div>
+        <div class="probe-info" id="ni-probe-profile"></div>
+        <div class="v6-status" id="ni-probe-results" aria-live="polite"></div>
+        <div class="probe-info" id="ni-probe-note">仅点击时分别 Ping 公共 DNS 并通过 HTTPS 向 ipify 查询出口 IP。使用代理时可能显示代理地址。检测不会重拨或切卡。</div>
+        <div class="probe-info" role="status" id="ni-probe-time"></div>
     </div>
     <div id="ni-loading" role="status" aria-live="polite"></div>
     <div class="fwx-list-card v6-panel" id="ni-reason" hidden></div>
@@ -187,6 +215,9 @@
     <%+fwx_network/network_helpers%>
     <%+fwx_network/uplink_status%>
     const errors = {
+        no_modem_device:'蜂窝设备尚未就绪，请检查拨号状态。',
+        probe_changed:'检测过程中拨号状态已变化，请重新检测。',
+        probe_failed:'检测服务繁忙或不可用，请稍后再试。',
         upstream_changed:'蜂窝 IPv6 接口已变化，已重新读取上游列表，请重新选择。',
         modem_managed:'此接口的中继或前缀扩展由 QModem 管理，请在蜂窝拨号设置的高级选项中调整。',
         load_failed:'<%:Load failed%>',
@@ -210,11 +241,103 @@
     const radios = Array.from(by_id('settings').querySelectorAll('input[type="radio"]'));
     let current = null, busy = false, timer;
     const source = by_id('source');
+    const pdp = {smart:'智能双栈', ip:'仅 IPv4', ipv4v6:'IPv4 / IPv6', ipv6:'仅 IPv6'};
+    const reasons = {
+        trial:'正在尝试双栈，至少观察 60 秒',
+        established:'已检测到地址与路由，实际联网情况请分别检测',
+        fallback:'双栈拨号超时，本次已改用 IPv4。下次重拨会重新尝试双栈',
+        compat:'FM150 兼容保护，本次仅使用 IPv4',
+        managed:'由模组或桥接设备管理，未启用自动回退'
+    };
+    const picker = by_id('probe-modem'), probe = by_id('probe-go');
+    let profiles = [], snapshot = '', testing = false;
+    function probe_card(version, result, placeholder) {
+        const card = el('div','v6-side'), dl = el('dl');
+        const labels = {no_address:'无可用地址', no_route:'无默认路由', ping:'已联网', https:'HTTPS 可达', unconfirmed:'未确认联网'};
+        const state = result && result.state;
+        const ok = state === 'ping' || state === 'https';
+        const head = el('h4','probe-label');
+        head.append(el('strong','',version), el('span',ok ? 'online' : '',labels[state] || placeholder));
+        card.append(head);
+        if (result) {
+            for (const [label, value] of [
+                ['接口地址',result.address], ['公网出口',result.public || (ok ? '查询失败' : '')],
+                ['Ping 延迟',result.latency ? result.latency + ' ms' : state === 'https' ? '无响应' : ''],
+                ['探测目标',result.latency ? result.target : '']
+            ]) {
+                if (label === '探测目标' && !value) continue;
+                dl.append(el('dt','',label),el('dd','',value || '—'));
+            }
+            card.append(dl);
+            const tips = {
+                no_address: version === 'IPv6' ? '未获取全局 IPv6 地址，请检查 PDP 和运营商支持。' : '请检查 APN 和拨号状态。',
+                no_route:'检查默认路由开关和上游网关。',
+                unconfirmed:'Ping 与公网查询都未成功，可能受运营商或防火墙限制。',
+                https:'Ping 未响应，已通过 HTTPS 确认连通。',
+                ping: result.public ? '' : '请检查 DNS、系统时间或公网查询服务。'
+            };
+            if (tips[state]) card.append(el('div','probe-info',tips[state]));
+        }
+        return card;
+    }
+    function probe_result(data, placeholder) {
+        by_id('probe-results').replaceChildren(probe_card('IPv4',data && data.v4,placeholder),
+            probe_card('IPv6',data && data.v6,placeholder));
+        by_id('probe-time').textContent = data ? '上次检测 · ' + new Date().toLocaleTimeString() + ' · ' + data.device : '';
+    }
+    function profile_changed() {
+        const row = profiles.find(p => p.id === picker.value) || {};
+        const key = JSON.stringify([row.id,row.device,row.pdp,row.running,row.session,row.reason]);
+        if (snapshot !== key) {
+            snapshot = key;
+            probe_result(null, row.device ? '待检测' : '等待设备');
+        }
+        const status = ['配置 ' + (pdp[row.pdp] || '未知')];
+        if (row.effective) status.push('本次拨号 ' + (pdp[row.effective] || '未知'));
+        if (row.running && row.running !== row.pdp) status.push('配置已更改，需重新拨号生效');
+        else if (reasons[row.reason]) status.push(reasons[row.reason]);
+        if (!row.device) status.push('请检查模组和拨号开关');
+        by_id('probe-profile').textContent = status.join(' · ');
+        probe.disabled = testing || !row.device;
+        picker.disabled = testing || profiles.length < 2;
+    }
+    function render_profiles(data) {
+        profiles = list(data.modems);
+        by_id('probe').hidden = !profiles.length;
+        const selected = profiles.find(p => p.id === picker.value) ||
+            profiles.find(p => p.name === (data.cellular4 || {}).name) || profiles.find(p => p.device) || profiles[0];
+        picker.replaceChildren(...profiles.map(p => new Option((p.model || p.name).toUpperCase() + ' · ' + (p.device || p.name),p.id)));
+        if (selected) picker.value = selected.id;
+        profile_changed();
+    }
+    picker.onchange = profile_changed;
+    probe.onclick = async () => {
+        if (testing || probe.disabled) return;
+        const key = snapshot;
+        testing = true;
+        profile_changed();
+        probe.textContent = '检测中…';
+        probe_result(null,'检测中…');
+        const abort = new AbortController(), timeout = setTimeout(() => abort.abort(), 15000);
+        try {
+            const data = await rpc('probe_cellular',{id:picker.value},true,abort.signal);
+            if (key === snapshot) probe_result(data,'未确认');
+        } catch (e) {
+            probe_result(null,'待检测');
+            by_id('probe-time').textContent = errors[e.code] || '检测超时或请求失败，请重试。';
+        } finally {
+            clearTimeout(timeout);
+            testing = false;
+            probe.textContent = '重新检测';
+            profile_changed();
+        }
+    };
+
     function render_path(data) {
         const path = by_id('path'), wan = data.wan, cell = data.cellular4 || {};
         const global = values => list(values).some(ip => /^[23][0-9a-f]{3}:/i.test(ip));
         const states = {up:'已连接', pending:'连接中', down:'未连接', unknown:'未检测到接口'};
-        const pdp = {ip:'仅 IPv4', ipv4v6:'IPv4 / IPv6', ipv6:'仅 IPv6'};
+        render_profiles(data);
         const tips = [];
         path.replaceChildren();
         function summary_card(label, value, detail, ready) {
@@ -236,7 +359,7 @@
                 ula ? 'ULA 仅用于内网' : '尚未检测到公网分配', assigned);
 
         if (data.route6_readable !== false && !data.default6 && cell.pdp === 'ip' && !cell.client)
-            tips.push('如需蜂窝 IPv6，请先确认套餐和模组支持双栈，再到「蜂窝拨号设置 → 高级设置」选择 IPv4/IPv6。保存并重新拨号可能短暂断网。');
+            tips.push('如需蜂窝 IPv6，请先确认套餐和模组支持双栈，再到「蜂窝拨号设置 → 高级设置」选择「智能双栈」。保存并重新拨号可能短暂断网。');
         else if (data.route6_readable !== false && !data.default6 && cell.pdp === 'ipv4v6' && !cell.client)
             tips.push('请检查蜂窝拨号是否已应用，以及模组是否由其他拨号工具管理 IPv6。');
         if (cell.client && data.upstream === 'wan')

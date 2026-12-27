@@ -322,13 +322,28 @@ sim_iface_up() {
 
 # 强制从蜂窝设备探测，避免 LAN/WAN 的默认路由给出假阳性。
 sim_online() {
-	local status dev addr
+	local status dev addr modem v6
 	[ -n "$1" ] || return 1
-	status=$(ifstatus "$1" 2>/dev/null) || return 1
+	status=$(ifstatus "$1" 2>/dev/null)
+	if [ "$(printf '%s' "$status" | jsonfilter -e '@.up')" = true ]; then
+		dev=$(printf '%s' "$status" | jsonfilter -e '@.l3_device')
+		if [ -n "$dev" ]; then
+			addr=$(sim_ucfg_default pingaddr 119.29.29.29)
+			ping -c 1 -W 3 -I "$dev" "$addr" >/dev/null 2>&1 && return 0
+			ping -c 1 -W 3 -I "$dev" 223.5.5.5 >/dev/null 2>&1 && return 0
+		fi
+	fi
+	# A working IPv6-only bearer is not a failed SIM. Do not use another
+	# modem's route or the wired WAN as evidence of a successful switch.
+	modem=$(sim_modem_section)
+	[ -n "$modem" ] || return 1
+	case "$(uci -q get "qmodem.$modem.pdp_type")" in smart|ipv4v6|ipv6) ;; *) return 1 ;; esac
+	v6=${1}v6
+	[ "$(uci -q get "network.$v6.modem_config")" = "$modem" ] || return 1
+	status=$(ifstatus "$v6" 2>/dev/null) || return 1
 	[ "$(printf '%s' "$status" | jsonfilter -e '@.up')" = true ] || return 1
 	dev=$(printf '%s' "$status" | jsonfilter -e '@.l3_device')
 	[ -n "$dev" ] || return 1
-	addr=$(sim_ucfg_default pingaddr 119.29.29.29)
-	ping -c 1 -W 3 -I "$dev" "$addr" >/dev/null 2>&1 ||
-		ping -c 1 -W 3 -I "$dev" 223.5.5.5 >/dev/null 2>&1
+	ping6 -c 1 -W 3 -I "$dev" 2400:3200::1 >/dev/null 2>&1 ||
+		ping6 -c 1 -W 3 -I "$dev" 2402:4e00:: >/dev/null 2>&1
 }

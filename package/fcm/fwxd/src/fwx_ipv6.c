@@ -129,7 +129,7 @@ void append_ipv6_uplink(json *data, struct uci_package *network, json *items)
         if (!uci_load(network->ctx, "/etc/config/qmodem", &pkg)) {
             section *modem = uci_lookup_section(network->ctx, pkg, id);
             const char *pdp = option(modem, "pdp_type");
-            if (eq(pdp, "ip") || eq(pdp, "ipv4v6") || eq(pdp, "ipv6"))
+            if (eq(pdp, "ip") || eq(pdp, "ipv4v6") || eq(pdp, "ipv6") || eq(pdp, "smart"))
                 put_text(cell, "pdp", pdp);
         }
         struct uci_element *e;

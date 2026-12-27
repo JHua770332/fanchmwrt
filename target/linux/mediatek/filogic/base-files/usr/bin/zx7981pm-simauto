@@ -56,6 +56,21 @@ read_sim() {
 }
 is_nocard() { case "$1" in 0|98|99|100) return 0 ;; *) return 1 ;; esac; }
 
+# 只在本模组试拨/回退的前两分钟暂停掉线计数。进程退出或配置变化立即失效。
+pdp_grace() {
+	local modem pid wanted effective reason started now="$1" cmd file
+	modem=$(sim_modem_section)
+	[ -n "$modem" ] || return 1
+	file="/var/run/qmodem/${modem}_dir/pdp_status"
+	[ -r "$file" ] && read -r pid wanted effective reason started < "$file" || return 1
+	case "$wanted:$effective:$reason" in smart:ipv4v6:trial|smart:ip:fallback) ;; *) return 1 ;; esac
+	case "$pid:$started:$now" in *[!0-9:]*|:*|*::*|*:) return 1 ;; esac
+	[ "$started" -le "$now" ] && [ $((now - started)) -lt 120 ] || return 1
+	[ "$(uci -q get "qmodem.$modem.pdp_type")" = smart ] || return 1
+	cmd=$(tr '\000' ' ' 2>/dev/null < "/proc/$pid/cmdline") || return 1
+	case "$cmd" in *"/usr/share/qmodem/modem_dial.sh $modem dial ") return 0 ;; *) return 1 ;; esac
+}
+
 # 该卡槽是否允许参与自动切换
 slot_allowed() {
 	local v
@@ -187,7 +202,12 @@ while true; do
 
 	# 条件1: 掉线周期
 	if [ -z "$reason" ]; then
-		if sim_online "$(sim_cell_iface)"; then
+		if pdp_grace "$up"; then
+			down=0
+			write_state "智能双栈拨号观察中" "$cur" 0
+			[ "$ONCE" = 1 ] && exit 0
+			continue
+		elif sim_online "$(sim_cell_iface)"; then
 			[ "$down" -gt 0 ] && log "线路恢复"
 			down=0
 		else

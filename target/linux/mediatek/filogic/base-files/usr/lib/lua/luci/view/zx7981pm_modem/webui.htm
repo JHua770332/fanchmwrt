@@ -1,113 +1,313 @@
 <%+header%>
-<% local json = require "luci.jsonc" %>
 <link rel="stylesheet" href="<%=resource%>/css/common.css?v=1.0">
 <script src="<%=resource%>/jquery-3.7.1.min.js?v=1.0"></script>
 <script src="<%=resource%>/common.js?v=1.0"></script>
 <style>
-.wui-desc { margin:0 0 14px; line-height:1.7; }
-.wui-addr { font-family:monospace; font-size:18px; font-weight:600; }
-.wui-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:6px 0 12px; }
-.wui-tip { font-size:13px; color:#10b981; }
-.wui-badge { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; background:rgba(128,128,128,.18); margin-left:6px; vertical-align:1px; }
-.wui-badge.on { background:rgba(16,185,129,.18); color:#10b981; }
-.wui-badge.off { background:rgba(248,113,113,.18); color:#f87171; }
-.wui-kv { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:10px 22px; margin:12px 0; }
-.wui-k { font-size:12px; color:#6b7280; margin-bottom:2px; }
-[data-darkmode="true"] .wui-k { color:silver; }
-.wui-v { font-size:14px; word-break:break-all; }
-.wui-hint { color:#6b7280; font-size:12px; line-height:1.7; margin:0; }
-[data-darkmode="true"] .wui-hint { color:silver; }
-.wui-divider { border:none; border-top:1px solid rgba(128,128,128,.25); margin:14px 0; }
-.wui-hint code { font-family:monospace; background:rgba(128,128,128,.14); padding:0 4px; border-radius:3px; }
+#cell-web {
+  --ink:#182841; --sub:#596a83; --card:#fff; --line:rgba(96,120,160,.19); --soft:rgba(104,133,179,.09);
+  --accent:var(--fwx-tint-text,#3751c3); --ok:#08785e; --warn:#a7510e; --low:#c33550;
+  --down:#4262de; --up:#008676; --h:var(--fwx-hue,229); --gap:14px;
+  width:100%; max-width:1140px; margin:0 auto; padding:12px 6px 24px; color:var(--ink); overflow-wrap:anywhere;
+  font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; font-variant-numeric:tabular-nums;
+  container-type:inline-size;
+}
+[data-darkmode="true"] #cell-web {
+  --ink:#f0f5ff; --sub:#b8c6dd; --card:#212c3d; --line:rgba(183,210,248,.2);
+  --accent:var(--fwx-tint-text,#a4c2ff); --ok:#5de1bd; --warn:#ffc481; --low:#ff97aa; --down:#9db7ff; --up:#5de1bd;
+}
+#cell-web, #cell-web * { box-sizing:border-box; min-width:0; }
+#cell-web [hidden] { display:none!important }
+#cell-web .cw-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; justify-content:space-between; }
+#cell-web .cw-banner {
+  background:linear-gradient(118deg,hsl(var(--h),65%,34%),hsl(calc(var(--h) + 31),60%,39%));
+  padding:22px 24px 48px; border-radius:20px; color:white;
+}
+#cell-web .cw-title { font-size:23px; font-weight:700; }
+#cell-web small { display:block; font-size:12px; line-height:1.6; color:var(--sub); }
+#cell-web .cw-banner small { color:#fff; opacity:.94; }
+#cell-web a, #cell-web button {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px; width:auto; max-width:100%; min-height:36px; height:auto;
+  margin:0; padding:7px 13px; color:var(--accent); background:var(--soft); border:1px solid var(--line); border-radius:12px;
+  font:inherit; font-size:13px; font-weight:600; white-space:normal; text-shadow:none; text-decoration:none; box-shadow:none; cursor:pointer;
+}
+#cell-web .cw-banner button { color:white; background:#ffffff1c; border:1px solid #ffffff60; border-radius:22px; }
+#cell-web .cw-banner a { color:#283d90; background:white; border-radius:22px; }
+#cell-web button:disabled { opacity:.6; cursor:wait; }
+#cell-web a:hover, #cell-web button:hover { box-shadow:0 3px 12px #20398724; border-color:currentColor; }
+#cell-web :focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+#cell-web svg { flex:none; width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+#cell-web .cw-grid, #cell-web .cw-stats, #cell-web .cw-links, #cell-web .cw-signal, #cell-web .cw-pair {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--gap);
+}
+#cell-web .cw-grid { margin-top:var(--gap); grid-template-columns:1.36fr 1fr; }
+#cell-web .cw-box {
+  background:var(--fwx-glass-card,var(--card)); border:1px solid var(--fwx-glass-edge,var(--line));
+  border-radius:17px; box-shadow:var(--fwx-glass-shadow,0 4px 15px #1930520a); padding:18px 20px;
+}
+#cell-web .cw-stats { margin:-28px 14px 0; grid-template-columns:repeat(4,minmax(0,1fr)); }
+#cell-web .cw-stats .cw-box { display:flex; gap:11px; align-items:center; padding:15px; backdrop-filter:blur(18px); }
+#cell-web .cw-icon { flex:none; display:grid; place-items:center; border-radius:12px; height:38px; width:38px; color:var(--accent); background:hsla(var(--h),80%,63%,.13); }
+#cell-web .cw-icon svg { width:22px; height:22px; }
+#cell-web .cw-stats b { font-size:16px; }
+#cell-web .cw-stats .cw-box:nth-child(2) .cw-icon { color:var(--up); background:#11bb991a; }
+#cell-web .cw-stats .cw-box:nth-child(3) .cw-icon { color:var(--warn); background:#ed95241c; }
+#cell-web .cw-stats .cw-box:nth-child(4) .cw-icon { color:var(--down); background:#6586ea1c; }
+#cell-web .cw-head { font-size:16px; font-weight:650; margin-bottom:15px; }
+#cell-web .cw-chip { font-size:12px; font-weight:550; background:var(--soft); color:var(--accent); padding:4px 10px; border-radius:18px; }
+#cell-web .cw-note { margin:12px 0 0; border-radius:12px; background:#fca03216; padding:10px 15px; color:var(--warn); }
+#cell-web .cw-signal { text-align:center; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+#cell-web .cw-dial { position:relative; width:min(100%,108px); aspect-ratio:1; margin:0 auto 8px; display:grid; align-content:center; }
+#cell-web .cw-dial:before { content:""; position:absolute; inset:0; border-radius:50%;
+  background:conic-gradient(var(--meter,var(--accent)) var(--value,0%),var(--soft) 0);
+  -webkit-mask:radial-gradient(closest-side,transparent 83%,black 85%); mask:radial-gradient(closest-side,transparent 83%,black 85%);
+}
+#cell-web .cw-dial b { font-size:21px; line-height:1.25; }
+#cell-web .cw-signal small { color:var(--meter,var(--sub)); }
+#cell-web .cw-band { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; border-bottom:1px solid var(--line); padding:5px 0 16px; margin-bottom:16px; }
+#cell-web .cw-band b { font-size:30px; color:var(--accent); }
+#cell-web .cw-pair b { display:block; font-size:15px; }
+#cell-web .cw-rate b { font-size:19px; color:var(--down); }
+#cell-web .cw-rate div+div b { color:var(--up); }
+#cell-web .cw-chart { display:block; width:100%; height:84px; margin:12px 0; background:repeating-linear-gradient(0deg,var(--line) 0 1px,transparent 1px 27px); }
+#cell-web .cw-chart polyline { vector-effect:non-scaling-stroke; stroke-width:2.2; }
+#cell-web .cw-info { display:grid; grid-template-columns:auto minmax(0,1fr); gap:11px 14px; color:var(--sub); font-size:13px; }
+#cell-web .cw-info b { text-align:right; color:var(--ink); }
+#cell-web .cw-links { grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; }
+#cell-web .cw-links a { flex-direction:column; padding:12px 3px; border-color:transparent; color:var(--ink); }
+#cell-web .cw-links a:hover { border-color:var(--accent); }
+#cell-web .cw-links svg { color:var(--accent); width:22px; height:22px; }
+#cell-web .cw-end { margin-top:var(--gap); }
+#cell-web .cw-end .cw-row { margin-top:16px; }
+#cell-web #cw-addr { user-select:all; font:13px/1.6 monospace; }
+#cell-web #cw-copy { min-height:32px; padding:4px 11px; }
+@container (max-width:900px) {
+  #cell-web .cw-stats .cw-box { padding:12px; gap:6px; }
+  #cell-web .cw-stats .cw-icon { display:none; }
+}
+@container (max-width:730px) {
+  #cell-web .cw-grid { grid-template-columns:minmax(0,1fr); }
+  #cell-web .cw-stats { grid-template-columns:repeat(2,minmax(0,1fr)); margin-inline:8px; gap:8px; }
+  #cell-web .cw-stats .cw-icon { display:grid; }
+  #cell-web .cw-links { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  #cell-web .cw-banner { padding:17px 16px 43px; gap:12px; }
+  #cell-web .cw-box { padding:16px; }
+}
+@container (max-width:420px) {
+  #cell-web .cw-stats .cw-icon { display:none; }
+  #cell-web .cw-stats b, #cell-web .cw-rate b { font-size:15px; }
+  #cell-web .cw-dial b { font-size:16px; }
+  #cell-web .cw-signal { font-size:12px; }
+  #cell-web .cw-box { padding:13px; }
+  #cell-web .cw-title { font-size:20px; }
+  #cell-web .cw-info { font-size:12px; }
+}
 </style>
-
-<div class="fwx-form-card">
-  <div class="form-title">模组 Web 管理界面</div>
-  <div class="form-desc wui-desc">模组（<span id="wui-mod">--</span>）自带的 Web 管理页面，路由器已把内网地址 <span class="wui-addr">192.168.100.1</span> 映射到 <span class="wui-addr">192.168.101.1</span>，在同一局域网内用浏览器访问下面地址即可。</div>
-
-  <div class="wui-kv">
-    <div><div class="wui-k">访问地址</div><div class="wui-v"><span class="wui-addr">http://192.168.101.1/</span></div></div>
-    <div><div class="wui-k">模组状态</div><div class="wui-v"><span id="wui-state">检测中…</span></div></div>
-    <div><div class="wui-k">蜂窝接口</div><div class="wui-v" id="wui-iface">--</div></div>
-    <div><div class="wui-k">SIM 状态</div><div class="wui-v" id="wui-sim">--</div></div>
+<div id="cell-web">
+  <div class="cw-banner cw-row">
+    <div><div class="cw-title">蜂窝总览</div><small id="cw-model">正在读取模组…</small></div>
+    <div class="cw-row">
+      <button type="button" id="cw-refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>刷新</button>
+      <a id="cw-open" href="http://192.168.101.1/index.html" target="_blank" rel="noopener noreferrer">原厂 Web <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H4v15h15v-6M13 4h7v7M20 4 10 14"/></svg></a>
+    </div>
   </div>
-
-  <div class="wui-actions">
-    <a class="btn" href="http://192.168.101.1/index.html" target="_blank" rel="noopener">打开模组 Web 管理</a>
-    <button class="btn btn-secondary" id="wui-copy" type="button">复制地址</button>
-    <span class="wui-tip" id="wui-tip"></span>
+  <div class="cw-stats">
+    <div class="cw-box"><span class="cw-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 20l5-13 5 13M9 15h6M7 4q-5 4 0 8M17 4q5 4 0 8"/></svg></span><div><small>运营商</small><b id="cw-operator">--</b></div></div>
+    <div class="cw-box"><span class="cw-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19v-3m5 3v-7m5 7V8m5 11V4" stroke-width="3"/></svg></span><div><small>网络制式</small><b id="cw-rat">--</b></div></div>
+    <div class="cw-box"><span class="cw-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V3h9l5 5v13zM9 12h6v5H9z"/></svg></span><div><small>当前 SIM</small><b id="cw-slot">--</b></div></div>
+    <div class="cw-box"><span class="cw-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h17l-4-4M21 16H4l4 4"/></svg></span><div><small>蜂窝接口</small><b id="cw-link">--</b></div></div>
   </div>
-
-  <hr class="wui-divider">
-
-  <div class="form-title" style="font-size:13px; margin-bottom:8px">使用说明</div>
-  <p class="wui-hint">
-    · 点击「打开模组 Web 管理」会在浏览器新窗口打开模组页面；模组页面禁止被其它站点用 iframe 内嵌（返回 X-Frame-Options: SAMEORIGIN），所以不能直接嵌在本页中。<br>
-    · 也可以手动在浏览器地址栏输入 <code>http://192.168.101.1/</code>（或 <code>http://192.168.100.1/</code>，模组内网直连地址）。<br>
-    · 若打开的是空白或跳转到了 <code>http://192.168.100.1/index.html</code> 且无法访问：请确认电脑当前连接的是本路由器的局域网（192.168.1.x / 192.168.101.x），模组在线（上面「模组状态」显示在线）。<br>
-    · 某些系统/浏览器会对 http 页面弹出“不安全/不是私密连接”提示，继续访问即可；模组页面默认没有密码，输入框中按模组当前状态填写（一般为空或 admin）。<br>
-    · 如果网页打不开，可先在「卡槽/UI」页确认联网状态为在线、卡槽正确；模组长期无响应时可在「蜂窝设置」里重启模组或重新拨号。
-  </p>
+  <div id="cw-note" class="cw-note" role="status" hidden></div>
+  <div class="cw-grid">
+    <div class="cw-box">
+      <div class="cw-head cw-row">信号质量<span class="cw-chip" id="cw-state">等待读取</span></div>
+      <div class="cw-signal">
+        <div id="cw-rsrp"><div class="cw-dial"><b>--</b>dBm</div>RSRP<small>信号强度</small></div>
+        <div id="cw-sinr"><div class="cw-dial"><b>--</b>dB</div>SINR<small>信噪比</small></div>
+        <div id="cw-rsrq"><div class="cw-dial"><b>--</b>dB</div>RSRQ<small>信号质量</small></div>
+      </div>
+    </div>
+    <div class="cw-box">
+      <div class="cw-head cw-row">服务小区<span class="cw-chip" id="cw-pdp">--</span></div>
+      <div class="cw-band"><b id="cw-band">--</b><span id="cw-bw">--</span></div>
+      <div class="cw-pair"><div><small>ARFCN</small><b id="cw-arfcn">--</b></div><div><small>PCI</small><b id="cw-pci">--</b></div></div>
+    </div>
+    <div class="cw-box">
+      <div class="cw-head cw-row">实时流量<span class="cw-chip" id="cw-device">--</span></div>
+      <div class="cw-pair cw-rate">
+        <div><small>↓ 下载</small><b id="cw-down">--</b></div>
+        <div><small>↑ 上传</small><b id="cw-up">--</b></div>
+      </div>
+      <svg class="cw-chart" viewBox="0 0 360 84" preserveAspectRatio="none" role="img" aria-label="最近 30 次采样的下载和上传速率">
+        <polyline id="cw-rx" style="stroke:var(--down)"/><polyline id="cw-tx" style="stroke:var(--up)"/>
+      </svg>
+      <div class="cw-row"><small id="cw-sampling">等待读取</small><small id="cw-duration"></small></div>
+    </div>
+    <div class="cw-box">
+      <div class="cw-head cw-row">设备信息<a href="<%=url('admin/modem/qmodem/modem_info')%>">模组详情 ›</a></div>
+      <div class="cw-info">
+        <span>AT 端口</span><b id="cw-port">--</b>
+        <span>模组温度</span><b id="cw-temp">--</b>
+        <span>接口 IPv4</span><b id="cw-ipv4">--</b>
+        <span>接口 IPv6</span><b id="cw-ipv6">--</b>
+        <span>网卡累计接收</span><b id="cw-totalrx">--</b>
+        <span>网卡累计发送</span><b id="cw-totaltx">--</b>
+      </div>
+    </div>
+  </div>
+  <div class="cw-box cw-end">
+    <div class="cw-head">快捷管理</div>
+    <div class="cw-links">
+      <a href="<%=url('admin/modem/simslot')%>"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V3h9l5 5v13zM9 12h6v5H9z"/></svg>卡槽管理</a>
+      <a href="<%=url('admin/modem/qmodem/dial_overview')%>"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h17l-4-4M21 16H4l4 4"/></svg>拨号设置</a>
+      <a href="<%=url('admin/fwx_network/ipv6')%>"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3q-8 9 0 18 8-9 0-18"/></svg>联网检测</a>
+      <a href="<%=url('admin/modem/qmodem/settings')%>"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>模组设置</a>
+      <a href="<%=url('admin/modem/qmodem/modem_sms')%>"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v13H9l-6 4zM7 9h10M7 13h6"/></svg>短信</a>
+      <a href="<%=url('admin/modem/qmodem/modem_debug')%>"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>AT 调试</a>
+    </div>
+    <div class="cw-row"><span id="cw-addr">http://192.168.101.1/index.html</span><button id="cw-copy" type="button">复制地址</button></div>
+    <small id="cw-hint" role="status">原厂 Web 在新窗口打开，需要连接本机局域网且模组提供 Web 服务。接口已连接仅表示拨号接口启用，公网可用性请通过「联网检测」确认。</small>
+  </div>
 </div>
-
 <script>
-(function() {
-  var status_url = '<%=url("admin/modem/simslot_status")%>';
-  var addr = 'http://192.168.101.1/';
-  var active = true;
-  var timer = null;
-
-  function setBadge($el, text, cls) {
-    $el.text(text || '').removeClass('on off');
-    if (text && cls) $el.addClass(cls);
+(function () {
+  'use strict';
+  var previous = null, history = [], timer, request, tempRequest, tempKey = '', nextTemp = 0;
+  function el(key) { return document.getElementById('cw-' + key); }
+  function show(key, value) { el(key).textContent = value == null || value === '' ? '--' : value; }
+  function carrier(name) {
+    if (/^(4600[02478]|46013|China Mobile|CMCC|CHN-CMCC)$/i.test(name)) return '中国移动';
+    if (/^(4600[169]|46010|China Unicom|CUCC|UNICOM|CHN-UNICOM)$/i.test(name)) return '中国联通';
+    if (/^(4600[35]|4601[12]|China Telecom|CTCC|TELECOM|CHN-CT)$/i.test(name)) return '中国电信';
+    if (/^(4601[56]|China Broadnet|CBN)$/i.test(name)) return '中国广电';
+    return name;
+  }
+  function signal(key, value, limits, min, max, label) {
+    var box = el(key), valid = /^-?\d+(\.\d+)?$/.test(value);
+    var grade = limits.filter(function (n) { return Number(value) >= n; }).length;
+    var ratio = valid ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
+    box.querySelector('b').textContent = valid ? value : '--';
+    box.querySelector('small').textContent = valid ? ['较差','一般','良好','优秀'][grade] : label;
+    box.style.setProperty('--value', ratio * 100 + '%');
+    box.style.setProperty('--meter', 'var(--' + (valid ? ['low','warn','down','ok'][grade] : 'sub') + ')');
+  }
+  function bytes(n) {
+    if (!Number.isFinite(n) || n < 0) return '--';
+    var units = ['B','KiB','MiB','GiB','TiB'], i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return n.toFixed(i ? 2 : 0) + ' ' + units[i];
+  }
+  function traffic(data, net) {
+    var key = [data.model,data.port,data.slot,net.device,net.index].join('|');
+    var valid = net.up === true && net.device && [net.time,net.rx,net.tx].every(Number.isFinite);
+    var dt = previous ? net.time - previous.time : 0;
+    if (!valid || !previous || previous.key !== key || dt <= 0 || dt > 12 ||
+        net.rx < previous.rx || net.tx < previous.tx || net.uptime < previous.uptime) {
+      history = [];
+    } else {
+      history.push([(net.rx - previous.rx) / dt, (net.tx - previous.tx) / dt]);
+      if (history.length > 30) history.shift();
+    }
+    previous = valid ? {key:key, time:net.time, rx:net.rx, tx:net.tx, uptime:net.uptime} : null;
+    var last = history[history.length - 1], peak = 1;
+    history.forEach(function (row) { peak = Math.max(peak, row[0], row[1]); });
+    ['rx','tx'].forEach(function (key, i) {
+      show(i ? 'up' : 'down', last ? bytes(last[i]) + '/s' : '--');
+      show('total' + key, valid ? bytes(net[key]) : '--');
+      el(key).setAttribute('points', history.map(function (row, j) {
+        return (360 - (history.length - 1 - j) * 12) + ',' + (81 - row[i] * 76 / peak).toFixed(1);
+      }).join(' '));
+    });
+    show('sampling', !valid ? '暂无蜂窝网卡采样' : last ? '最近 ' + history.length + ' 次采样' : '正在采样…');
+    el('duration').textContent = Number.isFinite(net.uptime) ? '接口已连接 ' +
+      Math.floor(net.uptime / 3600) + ' 小时 ' + Math.floor(net.uptime / 60) % 60 + ' 分钟' : '';
+  }
+  // 复用温度页的低频缓存，换卡或离开页面时丢弃旧请求。
+  function temperature(data) {
+    var key = data.radio ? [data.model,data.port,data.slot].join('|') : '';
+    if (tempKey !== key) {
+      if (tempRequest) tempRequest.abort();
+      tempKey = key;
+      nextTemp = 0;
+      show('temp');
+    }
+    if (!key || tempRequest || Date.now() < nextTemp) return;
+    nextTemp = Date.now() + 30000;
+    tempRequest = $.ajax({url:'<%=url("admin/dashboard_api/temp_all")%>', dataType:'json', cache:false, timeout:6000})
+      .done(function (t) {
+        var age = t && t.now - t.ts;
+        var fresh = t && t.ok && age >= 0 && age <= 45 && t.module > 0 && t.module <= 150;
+        show('temp', fresh ? t.module + ' °C' : '--');
+        if (!fresh) nextTemp = Date.now() + 9000;
+      }).fail(function () { show('temp'); }).always(function () { tempRequest = null; });
   }
   function render(resp) {
-    var m = resp.modem || {};
-    var s = resp.stat || {};
-    var busy = Number(s.busy) === 1;
-    if (m.present) {
-      $('#wui-mod').text((m.name || '模组').toUpperCase() + (m.vidpid ? '（' + m.vidpid + '）' : ''));
-      setBadge($('#wui-state'), '已检测到模组', 'on');
-    } else {
-      setBadge($('#wui-state'), '未检测到模组', 'off');
-    }
-    if (busy) {
-      setBadge($('#wui-state'), '切卡中，请稍候', '');
-    } else if (Number(s.run) === 1) {
-      $('#wui-state').removeClass('off').addClass('on').text((m.present ? '模组在线 · ' : '模组在线 · ') + '网络已连接');
-    } else if (m.present) {
-      $('#wui-state').removeClass('on').addClass('off').text('模组在线 · 未拨号');
-    }
-    $('#wui-iface').text((m.network || 'usb0') + ' / ' + (m.at_port || '--'));
-    $('#wui-sim').text(s.text || '--');
+    var data = resp && resp.ok === true ? resp : {state:'读取失败，请刷新或重新登录'};
+    var r = data.radio || {}, n = data.net || {};
+    var model = (data.model || '').toUpperCase() || (data.port ? '型号待确认' : '模组管理');
+    var stamp = Number(data.sample) > 0 ? new Date(data.sample * 1000).toTimeString().slice(0, 8) : '';
+    show('model', model + (stamp ? ' · 信号采样 ' + stamp : ''));
+    show('operator', carrier(r.operator));
+    show('rat', r.rat === 'NR5G-SA' ? '5G SA' : r.rat === 'NR5G-NSA' ? '5G NSA' : r.rat);
+    show('slot', data.slot ? '卡槽 ' + data.slot : '--');
+    show('link', n.up === true ? '已连接' : n.up === false ? '未连接' : '待确认');
+    show('state', data.state);
+    var note = !data.radio ? data.state : n.up === false ? '蜂窝接口未连接，请检查拨号设置。' :
+      n.up !== true ? '未确认当前模组的拨号接口，请在拨号设置中检查接口绑定。' : '';
+    el('note').hidden = !note;
+    el('note').textContent = note || '';
+    show('pdp', 'PDP 设置 · ' + ({smart:'智能双栈',ip:'IPv4',ipv6:'IPv6',ipv4v6:'双栈'}[data.pdp] || '--'));
+    show('band', /^\d+$/.test(r.band) ? (r.rat === 'LTE' ? 'B' : 'n') + r.band : r.band);
+    show('bw', Number(r.bw) > 0 ? r.bw + ' MHz' : '--');
+    ['arfcn','pci'].forEach(function (k) { show(k, r[k]); });
+    ['device','ipv4','ipv6'].forEach(function (k) { show(k, n[k]); });
+    show('port', data.port);
+    signal('rsrp', r.rsrp, [-110,-95,-80], -125, -70, '信号强度');
+    signal('sinr', r.sinr, [0,10,20], -5, 30, '信噪比');
+    signal('rsrq', r.rsrq, [-15,-12,-10], -20, -3, '信号质量');
+    traffic(data, n);
+    temperature(data);
   }
   function poll() {
-    if (!active) return;
-    $.ajax({ url: status_url, dataType: 'json', cache: false, timeout: 15000 })
-      .done(function(resp) { if (resp && resp.ok === true) render(resp); })
-      .always(function() { if (active) { clearTimeout(timer); timer = setTimeout(poll, 8000); } });
+    if (document.hidden || request) return;
+    clearTimeout(timer);
+    el('refresh').disabled = true;
+    request = $.ajax({url:'<%=url("admin/modem/webui_status")%>', dataType:'json', cache:false, timeout:6000})
+      .done(render).fail(function (_, reason) { if (reason !== 'abort') render(null); })
+      .always(function () {
+        request = null;
+        el('refresh').disabled = false;
+        if (!document.hidden) timer = setTimeout(poll, 3000);
+      });
   }
-
-  $('#wui-copy').on('click', function() {
+  function pause() {
+    if (request) request.abort();
+    clearTimeout(timer);
+    render({ok:true, state:'等待读取模组'});
+  }
+  var hint = el('hint').textContent, copyTimer;
+  el('copy').onclick = function () {
+    var addr = el('open').href;
     function done(ok) {
-      $('#wui-tip').text(ok ? '已复制: ' + addr : '复制失败，请手动复制 ' + addr);
-      setTimeout(function() { $('#wui-tip').text(''); }, 3000);
+      el('hint').textContent = ok ? '原厂 Web 地址已复制' : '请选中上方地址手动复制';
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(function () { el('hint').textContent = hint; }, 3500);
     }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(addr).then(function() { done(true); }, function() { done(false); });
-    } else {
-      try {
-        var ta = document.createElement('textarea');
-        ta.value = addr; ta.style.position = 'fixed'; ta.style.opacity = '0';
-        document.body.appendChild(ta); ta.select();
-        var ok = document.execCommand('copy');
-        document.body.removeChild(ta);
-        done(ok);
-      } catch (e) { done(false); }
+    function fallback() {
+      var input = document.createElement('textarea');
+      input.value = addr;
+      input.style.cssText = 'position:fixed;opacity:0';
+      document.body.appendChild(input);
+      try { input.select(); done(document.execCommand('copy')); }
+      catch (_) { done(false); }
+      finally { input.remove(); el('copy').focus(); }
     }
-  });
-
-  $(window).on('pagehide', function() { active = false; clearTimeout(timer); });
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(addr).then(function () { done(true); }, fallback);
+    else fallback();
+  };
+  el('refresh').onclick = poll;
+  document.addEventListener('visibilitychange', function () { if (document.hidden) pause(); else poll(); });
+  window.addEventListener('pagehide', pause);
+  window.addEventListener('pageshow', function (event) { if (event.persisted) poll(); });
   poll();
 })();
 </script>

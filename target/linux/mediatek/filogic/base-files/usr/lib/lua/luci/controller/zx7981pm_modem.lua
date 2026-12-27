@@ -4,9 +4,10 @@
 --
 -- 页面:
 --   admin/modem/simslot   卡槽/UI   (模组信息 + 卡槽选择 + 自动切卡 + SIM 卡设置 + 日志)
---   admin/modem/webui     WEB界面   (模组自带 Web UI: http://192.168.101.1)
+--   admin/modem/webui     WEB界面   (模组总览、管理入口和原厂 Web)
 -- 接口 (leaf, 不在菜单显示):
 --   admin/modem/simslot_status  call  api_status   状态/配置/自动切卡/SIM设置 汇总 JSON
+--   admin/modem/webui_status    call  api_webui    模组总览和网卡计数，不返回 SIM 标识
 --   admin/modem/cell_status     call  api_cell     顶栏蜂窝信息 (运营商、卡槽和信号)
 --   admin/modem/simslot_logs    call  api_logs     日志尾部
 --   admin/modem/simslot_set     post  api_simset   切换卡槽 (POST + token, 由 post() 入口强制)
@@ -35,6 +36,7 @@ local SIM_LOG   = "/tmp/zx7981pm-sim.log"
 function index()
 	entry({"admin", "modem", "simslot"}, template("zx7981pm_modem/simslot"), "卡槽/UI", 90).dependent = true
 	entry({"admin", "modem", "webui"}, template("zx7981pm_modem/webui"), "WEB界面", 92).dependent = true
+	entry({"admin", "modem", "webui_status"}, call("api_webui"), nil).leaf = true
 	entry({"admin", "modem", "simslot_status"}, call("api_status"), nil).leaf = true
 	entry({"admin", "modem", "cell_status"}, call("api_cell"), nil).leaf = true
 	entry({"admin", "modem", "simslot_logs"}, call("api_logs"), nil).leaf = true
@@ -171,6 +173,87 @@ end
 local function switching()
 	local pid = (fs.readfile("/tmp/zx7981pm-sim.pid") or ""):match("^(%d+)")
 	return pid and fs.access("/proc/" .. pid)
+end
+
+-- 只认 QModem 当前配置拥有的接口，不能拿系统默认出口替代。
+local function web_link(uci, id, iface)
+	if uci:get("network", iface, "modem_config") ~= id then return end
+	local ok, status = pcall(util.ubus, "network.interface." .. iface, "status", {})
+	if ok and type(status) == "table" then return status end
+end
+
+local function web_counters(net, status)
+	local dev = status.l3_device or status.device
+	if type(dev) ~= "string" or #dev > 15 or not dev:match("^[%w_][%w_.%-]*$")
+		or dev == "lo" or dev == "br-lan" then return end
+	local base = "/sys/class/net/" .. dev .. "/"
+	local index = tonumber(fs.readfile(base .. "ifindex") or "")
+	if not index then return end
+	net.device, net.uptime, net.index = dev, status.uptime, index
+	net.rx = tonumber(fs.readfile(base .. "statistics/rx_bytes") or "")
+	net.tx = tonumber(fs.readfile(base .. "statistics/tx_bytes") or "")
+	net.time = tonumber((fs.readfile("/proc/uptime") or ""):match("^[%d.]+"))
+end
+
+local function web_network(uci, m)
+	local net = {}
+	local id = m[".name"]
+	local name = m.alias and m.alias ~= "" and m.alias or id
+	if not id or not name:match("^[%w_]+$") then return net end
+	for _, iface in ipairs({name, name .. "v6"}) do
+		local status = web_link(uci, id, iface)
+		if status and status.up == false and net.up == nil then net.up = false end
+		if status and status.up == true then
+			net.up = true
+			for _, family in ipairs({"ipv4", "ipv6"}) do
+				for _, item in ipairs(status[family .. "-address"] or {}) do
+					local ip = item.address
+					if ip and not ip:lower():match("^fe[89ab]%x:") then
+						net[family] = net[family] or ip
+						break
+					end
+				end
+			end
+			-- 双栈常共用一张网卡。只报告标明名称的这一张，避免重复计数。
+			if not net.device then web_counters(net, status) end
+		end
+	end
+	return net
+end
+
+function api_webui()
+	http.header("Cache-Control", "no-store")
+	local uci = require("luci.model.uci").cursor()
+	local m
+	uci:foreach("qmodem", "modem-device", function(item) m = item; return false end)
+	if switching() then return reply({ok = true, state = "切卡中"}) end
+	if not m or not m.at_port or not m.at_port:match("^/dev/[%w_%.%-]+$") or not fs.access(m.at_port) then
+		return reply({ok = true, state = "未检测到模组 AT 端口"})
+	end
+	local result = {ok = true, model = m.name, port = m.at_port, pdp = m.pdp_type}
+	local s = json.parse(util.exec(SIMSTAT .. " --cached 2>/dev/null") or "")
+	if type(s) ~= "table" or tonumber(s.busy) ~= 0 then
+		result.state = type(s) == "table" and tonumber(s.busy) == 1 and "切卡中" or "等待读取模组"
+		return reply(result)
+	end
+	local code = tonumber(s.code)
+	local slot = ({["0"] = 1, ["1"] = 2})[tostring(s.slotval)]
+	if not code or code == 101 or code == 102 or not slot then
+		result.state = code == 101 and "卡槽待核对" or "正在确认卡槽"
+		return reply(result)
+	end
+	result.slot = slot
+	if code ~= 12 and not (code == 104 and tonumber(s.pin_code) == 12) then
+		result.state = s.text or "SIM 未就绪"
+		return reply(result)
+	end
+	result.state = code == 104 and "SIM 就绪，卡号待核验" or "SIM 正常"
+	result.sample = tonumber(s.ts)
+	result.radio = {operator = s.operator, rat = s.rat, band = s.band, bw = s.bw,
+		rsrp = s.rsrp, rsrq = s.rsrq, sinr = s.sinr, arfcn = s.arfcn, pci = s.pci}
+	result.net = web_network(uci, m)
+	if switching() then return reply({ok = true, state = "切卡中"}) end
+	reply(result)
 end
 
 -- GET admin/modem/simslot_status

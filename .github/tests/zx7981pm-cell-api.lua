@@ -134,6 +134,82 @@ modem.api_autosave()
 assert(not response.ok and response.error:find("至少"))
 print("SIM switch receipt, stale requests, interrupted workers and conflicting settings OK")
 
+-- WEB overview: use the modem-owned link even if another WAN is up.
+do
+	local route = routes["admin/modem/webui_status"]
+	assert(route.action == "api_webui" and route.leaf and not route.title)
+	local uci = package.loaded["luci.model.uci"]
+	local util = package.loaded["luci.util"]
+	local oldCursor, oldAccess, oldRead, oldBus = uci.cursor, fs.access, fs.readfile, util.ubus
+	local m = {[".name"]="1_1", alias="cell", at_port="/dev/ttyUSB2", name="rm500u-cn", pdp_type="smart", password="private"}
+	local owners = {cell="1_1", cellv6="1_1"}
+	uci.cursor = function()
+		return {
+			foreach = function(_, config, kind, cb)
+				assert(config == "qmodem" and kind == "modem-device")
+				assert(cb(m) == false)
+			end,
+			get = function(_, config, iface, key)
+				assert(config == "network" and key == "modem_config")
+				return owners[iface]
+			end
+		}
+	end
+	local present, busy, ipv4 = true, false, true
+	fs.access = function(path) return (present and path == m.at_port) or (busy and path == "/proc/45") end
+	fs.readfile = function(path)
+		if path == "/tmp/zx7981pm-sim.pid" and busy then return "45" end
+		if path == "/proc/uptime" then return "123.42 99.0" end
+		return ({["/sys/class/net/wwan1/ifindex"]="7", ["/sys/class/net/wwan1/statistics/rx_bytes"]="0",
+			["/sys/class/net/wwan1/statistics/tx_bytes"]="1234"})[path]
+	end
+	util.ubus = function(obj, method)
+		assert(method == "status")
+		local iface = obj:match("^network%.interface%.(.+)$")
+		assert(owners[iface] == m[".name"])
+		if iface == "cellv6" then
+			return {up=true, device="wwan1", ["ipv6-address"]={{address="fe80::1"},{address="2001:db8::1"}}}
+		end
+		return {up=ipv4, l3_device="wwan1", ["ipv4-address"]={{address="10.1.2.3"}}}
+	end
+	local function read()
+		cache_control = nil
+		modem.api_webui()
+		assert(cache_control == "no-store" and response.ok)
+		assert(not response.imei and not response.password and not response.stat)
+		if response.radio then
+			assert(not response.radio.imsi and not response.radio.iccid and not response.radio.imei)
+		end
+		return response
+	end
+	status = {busy=0,code="12",slotval="1",operator="46001",pci=0,sinr="0",imei="private",imsi="private",iccid="private"}
+	local result = read()
+	assert(result.slot == 2 and result.radio.pci == 0 and result.radio.sinr == "0")
+	assert(result.net.device == "wwan1" and result.net.time == 123.42 and result.net.index == 7)
+	assert(result.net.rx == 0 and result.net.tx == 1234 and result.net.ipv4 and result.net.ipv6 == "2001:db8::1")
+	ipv4 = false
+	assert(read().net.up and not response.net.ipv4 and response.net.ipv6)
+	owners.cellv6 = "another_modem"
+	assert(read().net.up == false and not response.net.device)
+	owners.cell = nil
+	assert(read().net.up == nil)
+	status.code, status.pin_code = "104", "12"
+	assert(read().radio and response.state:find("待核验"))
+	for _, code in ipairs({"0","101","102","103"}) do
+		status.code = code
+		assert(not read().radio and not response.net)
+		if code == "101" or code == "102" then assert(not response.slot) end
+	end
+	status.code, busy = "12", true
+	assert(read().state == "切卡中" and not response.slot and not response.net)
+	present, busy = false, false
+	assert(not read().radio and not response.slot)
+	present, status = true, nil
+	assert(not read().radio and not response.net)
+	uci.cursor, fs.access, fs.readfile, util.ubus = oldCursor, oldAccess, oldRead, oldBus
+	print("Cellular WEB overview, SIM privacy, IPv6-only link and modem counter isolation OK")
+end
+
 dofile(".github/tests/zx7981pm-theme.lua")
 dofile(".github/tests/zx7981pm-fan.lua")
 dofile(".github/tests/zx7981pm-network.lua")

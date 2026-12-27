@@ -54,6 +54,10 @@ local cache = { busy = 0, code = "12", imei = "private", iccid = "private",
 for k, v in pairs(fields) do cache[k] = v end
 fields.ok, fields.slot = true, "卡槽 1"
 check(cache, fields)
+cache.code, cache.pin_code, cache.iccid = "104", "12", ""
+check(cache, fields)
+cache.pin_code = "102"
+check(cache, { ok = false, slot = "卡槽 1", state = "待验卡号" })
 print("Cell status route, SIM readiness and response fields OK")
 
 check({ busy = 0, code = "101", slotval = "1" }, { ok = false, state = "待核对" })

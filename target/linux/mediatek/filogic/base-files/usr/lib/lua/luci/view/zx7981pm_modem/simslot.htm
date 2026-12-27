@@ -509,7 +509,7 @@
     return slotKnown(d) ? String(d.stat.slotval) : '';
   }
   function cardError(code) {
-    return !/^(1|10|11|12)$/.test(code);
+    return !/^(1|10|11|12|104)$/.test(code);
   }
   function slotKnown(d) {
     return /^[01]$/.test(d.stat.slotval) && /^\d+$/.test(d.stat.code) && !/^(101|102)$/.test(d.stat.code);
@@ -536,13 +536,14 @@
     var busy = Number(s.busy) === 1 || switching !== null;
     var known = !busy && slotKnown(d);
     var code = String(s.code);
-    var ready = known && code === '12';
+    var verified = known && code === '12';
+    var ready = verified || (known && code === '104' && String(s.pin_code) === '12');
     var error = known && cardError(code);
     var current = busy ? '切换中' : known ? slotName(s.slotval) : code === '101' ? '待核对' : '--';
     $('#sim-slot').text(current);
     $('#auto-cur').text(current);
     $('#sim-text').text(busy ? '正在核验' : code === '101' ? '卡槽状态不一致' :
-      ready ? 'SIM 正常' : s.text || '等待读取').toggleClass('sim-err', error || (!busy && /^(101|102)$/.test(code)));
+      verified ? 'SIM 正常' : s.text || '等待读取').toggleClass('sim-err', error || (!busy && /^(101|102)$/.test(code)));
     var linked = ready && /^[01]$/.test(s.run);
     $('#sim-run').text(!linked ? '接口待确认' : Number(s.run) ? '接口已连接' : '接口未连接')
       .toggleClass('sim-ok', linked && Number(s.run) === 1).toggleClass('sim-err', linked && Number(s.run) === 0);
@@ -574,7 +575,8 @@
     var task = d.switch || {};
     var restoring = task.phase === 'restoring' && (switchId === null || switchId === task.id);
     var target = restoring ? task.from : switching !== null ? switching : task.target;
-    if (busy || (lastActiveSlot !== null && lastActiveSlot !== cur)) pickSlot = null;
+    var pendingId = String(s.code) === '104';
+    if (busy || pendingId || (lastActiveSlot !== null && lastActiveSlot !== cur)) pickSlot = null;
     lastActiveSlot = cur;
     var known = slotKnown(d);
     for (var i = 0; i < 2; i++) {
@@ -585,7 +587,7 @@
       $('#slot-card-' + n).toggleClass('active', current && known).toggleClass('pending', selected)
         .toggleClass('fault', current && known && cardError(s.code))
         .attr('aria-pressed', selected || (current && pickSlot === null) ? 'true' : 'false')
-        .prop('disabled', busy || saving || !known);
+        .prop('disabled', busy || saving || !known || pendingId);
       $('#slot-badge-' + n).toggleClass('on', current && known).text(badge);
       var sub = '切换后读取 SIM 信息';
       if (busy) sub = selected ? (restoring ? '正在恢复原卡' : '正在核验') : '等待切卡结果';
@@ -599,6 +601,7 @@
     $('#auto-save').prop('disabled', busy || saving);
     $('#cfg-save').prop('disabled', busy || saving || !known);
     $('#slot-tip').text(busy ? progressText(d) : canSave ? '已选择' + slotName(pickSlot) + '，确认后蜂窝网络会短暂断开。' :
+      pendingId ? '卡号未核验，已暂停切卡。请点击「AT 查询」重试。' :
       !known ? '尚未确认当前卡槽，请使用 AT 查询。' : '先选择目标卡槽，再确认切换。读卡失败时会尝试恢复原卡。');
   }
 

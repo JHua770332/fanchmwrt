@@ -155,6 +155,16 @@ function overview() {
   assert.equal($('#sim-slot').label, '卡槽 2');
   assert.equal($('#cfg-save').props.disabled, false);
   assert.equal($('#slot-card-1').classes.active, true);
+  poll({slotval: '1', code: '104', text: 'SIM 就绪，卡号待核验', iccid: '', run: 1});
+  assert.equal($('#sim-slot').label, '卡槽 2');
+  assert.equal($('#sim-op').label, '中国联通');
+  assert.equal($('#sim-run').label, '接口已连接');
+  assert.equal($('#sim-rsrp').label, '-87 dBm');
+  assert.equal($('#slot-card-1').classes.fault, false);
+  assert.equal($('#slot-card-0').props.disabled, true);
+  assert.equal($('#slot-save').props.disabled, true);
+  assert.match($('#slot-tip').label, /暂停切卡/);
+  assert.equal($('#sim-iccid').label, '--');
   poll({slotval: '', code: '102'});
   assert.equal($('#slot-card-0').props.disabled, true);
   assert.equal($('#cfg-save').props.disabled, true);

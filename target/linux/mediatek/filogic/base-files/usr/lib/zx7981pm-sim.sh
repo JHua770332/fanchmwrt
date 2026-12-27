@@ -232,11 +232,16 @@ sim_read_iccid() {
 	local value
 	value=$(sim_at "$1" 4 2>/dev/null | awk '
 		{
-			gsub(/[[:space:]"]/, "")
+			# RM500U-CN 的卡号中间可能含十六进制字母。只在带卡号前缀的回复中
+			# 接受字母，保留内部字符参与完整比对，避免把其他 AT 回显当作卡号。
+			$0 = toupper($0)
+			gsub(/[[:space:]]/, "")
 			if ($0 == "ERROR" || $0 ~ /^[+]CMEERROR:/) bad = 1
-			sub(/^[+](ICCID|QCCID|CCID):/, "")
-			sub(/[Ff]$/, "")
-			if ($0 ~ /^[0-9]+$/ && length($0) >= 18 && length($0) <= 22) {
+			tagged = sub(/^[+](ICCID|QCCID|CCID):/, "")
+			if ($0 ~ /^"[^"]+"$/) $0 = substr($0, 2, length($0)-2)
+			sub(/F$/, "")
+			if (length($0) >= 18 && length($0) <= 22 &&
+			    ($0 ~ /^[0-9]+$/ || (tagged && $0 ~ /^[0-9][0-9][0-9A-F]+$/))) {
 				if (seen && ("x" id) != ("x" $0)) conflict = 1
 				seen = 1; id = $0
 			}

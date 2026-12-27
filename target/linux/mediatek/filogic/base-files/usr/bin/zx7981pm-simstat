@@ -213,12 +213,15 @@ EOF
 
 read_modem_info() {
 	local v
-	# IMEI
-	v=$(sim_at 'AT+CGSN' "$ATTMO" | tr -cd '0-9\n' | grep -E '^[0-9]{14,16}$' | head -1)
-	[ -n "$v" ] && IMEI=$v
-	# IMSI
-	v=$(sim_at 'AT+CIMI' "$ATTMO" | tr -cd '0-9\n' | grep -E '^[0-9]{14,16}$' | head -1)
-	[ -n "$v" ] && IMSI=$v
+	# 未核验卡号时只显示无线参数和运营商，不关联用户或设备标识。
+	if [ -n "$ICCID" ]; then
+		# IMEI
+		v=$(sim_at 'AT+CGSN' "$ATTMO" | tr -cd '0-9\n' | grep -E '^[0-9]{14,16}$' | head -1)
+		[ -n "$v" ] && IMEI=$v
+		# IMSI
+		v=$(sim_at 'AT+CIMI' "$ATTMO" | tr -cd '0-9\n' | grep -E '^[0-9]{14,16}$' | head -1)
+		[ -n "$v" ] && IMSI=$v
+	fi
 	# 运营商
 	v=$(sim_at 'AT+COPS?' "$ATTMO")
 	OPERATOR=$(echo "$v" | sed -n 's/^+COPS: *[0-9]*,[0-9]*,"\([^"]*\)".*/\1/p' | head -1)
@@ -255,11 +258,8 @@ if [ -z "$ACTIVE" ]; then
 	CODE=102
 elif [ "$CODE" = 12 ]; then
 	ICCID=$(read_id)
-	if [ -z "$ICCID" ]; then
-		CODE=104
-	else
-		read_modem_info
-	fi
+	[ -n "$ICCID" ] || CODE=104
+	read_modem_info
 fi
 
 # 其他客户端也能发送 AT，通道、卡状态或卡号改变时整份采样作废。
@@ -279,7 +279,7 @@ fi
 
 # 读卡失败时禁止用旧 READY 缓存覆盖本次 AT 结果。
 run=0
-[ "$CODE" = 12 ] && sim_iface_up && run=1
+[ -n "$ACTIVE" ] && [ "$PIN_CODE" = 12 ] && sim_iface_up && run=1
 now=$(date +%s)
 # 状态码文案 (与参考固件 simstat.sh 一致)
 case "$CODE" in
@@ -295,7 +295,7 @@ case "$CODE" in
 	100) TEXT="卡错误(初始化失败)" ;;
 	102) TEXT="未读到模组通道或 SIM 状态，正在重试" ;;
 	103) TEXT="SIM 读卡异常，请检查是否插卡" ;;
-	104) TEXT="SIM 就绪，未读到有效卡号" ;;
+	104) TEXT="SIM 就绪，卡号待核验" ;;
 	*)   TEXT="未知状态码 $CODE" ;;
 esac
 json=$(printf '{"busy":0,"code":"%s","text":"%s","slot":"%s","slotval":"%s","iccid":"%s","imei":"%s","imsi":"%s","operator":"%s","rsrp":"%s","rsrq":"%s","sinr":"%s","band":"%s","rat":"%s","arfcn":"%s","pci":"%s","bw":"%s","run":%s,"qslot":"%s","pin_code":"%s","ts":%s}' \

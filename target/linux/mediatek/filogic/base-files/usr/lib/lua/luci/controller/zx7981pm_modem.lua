@@ -155,7 +155,7 @@ function api_cell()
 
 	local slot = ({ ["0"] = "卡槽 1", ["1"] = "卡槽 2" })[tostring(s.slotval)]
 	local code = tonumber(s.code)
-	if code ~= 12 then
+	if code ~= 12 and not (code == 104 and slot and tonumber(s.pin_code) == 12) then
 		if code == 101 then return reply({ ok = false, state = "待核对" }) end
 		if code == 102 then return reply({ ok = false, state = "重试中" }) end
 		local states = { [0] = "无卡", [2] = "锁定", [3] = "锁定", [98] = "失效", [99] = "无卡", [100] = "异常", [103] = "读卡异常", [104] = "待验卡号" }

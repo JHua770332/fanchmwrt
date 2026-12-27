@@ -136,8 +136,18 @@ sh "$work/simstat" --live | python3 -c '
 import sys,json
 s=json.load(sys.stdin)
 assert s["slotval"]=="1" and s["qslot"]=="2" and s["iccid"].endswith("002") and s["pin_code"]=="12",s'
+# RM500U-CN: both QCCID and CCID can contain a letter inside the identifier.
+export card='+QCCID: "000000000000c0000002"' fallback=ERROR
+for source in primary secondary; do
+	if [ "$source" = secondary ]; then card=ERROR; fallback='+CCID: 000000000000C0000002'; fi
+	sh "$work/simstat" --live | python3 -c '
+import sys,json
+s=json.load(sys.stdin)
+assert s["slotval"]=="1" and s["qslot"]=="2" and s["pin_code"]=="12"
+assert s["code"]=="12" and s["iccid"]=="000000000000C0000002" and s["run"]==1 and s["rat"]=="NR5G-NSA",s'
+done
 unset channel pin card fallback
-for kind in silent conflict invalid pin locked absent error missing mixed changed; do
+for kind in silent conflict invalid pin locked absent error missing mixed hexconflict garbage untagged changed; do
 	case "$kind" in
 		silent) export channel=ERROR; code=102 ;;
 		conflict) export channel="$(printf '+QUIMSLOT: 1\n+QUIMSLOT: 2')"; code=102 ;;
@@ -148,12 +158,19 @@ for kind in silent conflict invalid pin locked absent error missing mixed change
 		error) export pin='ERROR'; code=103 ;;
 		missing) export card=ERROR; code=104 ;;
 		mixed) export card="$(printf '+QCCID: 0000000000000000001\n+QCCID: 0000000000000000002')" fallback=0000000000000000003; code=104 ;;
+		hexconflict) export card="$(printf '+QCCID: 000000000000C0000002\n+QCCID: 000000000000B0000002')" fallback=0000000000000000003; code=104 ;;
+		garbage) export card='+QCCID: 000000000000Z0000002'; code=104 ;;
+		untagged) export card='000000000000C0000002'; code=104 ;;
 		changed) export changed=1; code=102 ;;
 	esac
 	sh "$work/simstat" --live | python3 -c '
 import json, sys
 s = json.load(sys.stdin)
-assert s["code"] == sys.argv[1] and not any(s[k] for k in ("iccid","rsrp","rat","operator","run")), s
+assert s["code"] == sys.argv[1] and not any(s[k] for k in ("iccid","imei","imsi")), s
+if s["code"] == "104":
+    assert s["pin_code"]=="12" and s["run"]==1 and s["rat"]=="NR5G-NSA" and s["rsrp"]=="-98",s
+else:
+    assert not any(s[k] for k in ("rsrp","rat","operator","run")), s
 if sys.argv[2] in ("silent","conflict","invalid","changed"): assert not s["slotval"] and not s["qslot"]
 ' "$code" "$kind"
 	cached | python3 -c 'import sys,json; assert json.load(sys.stdin)["code"] == sys.argv[1]' "$code"

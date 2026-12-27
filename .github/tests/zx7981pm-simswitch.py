@@ -117,6 +117,10 @@ tom_modem() {
                 postdial:1) [ ! -f "$w/redial" ] || slot=0 ;;
             esac
             id="000000000000000000$slot"
+            if [ "$vendor" = Quectel ]; then
+                # Synthetic cards differ only by an internal hex digit.
+                if [ "$slot" = 1 ]; then id="000000000000C0000002"; else id="000000000000B0000002"; fi
+            fi
             if [ "$cmd" = AT+CCID ]; then echo "$id"; elif [ "$cmd" = AT+ICCID ]; then echo "+ICCID: \"$id\""; else echo "+QCCID: ${id}F"; fi ;;
     esac
 }
@@ -293,6 +297,7 @@ for manufacturer in ("Fibocom", "Quectel"):
 for case in ("unknown", "conflict", "multilines"):
     exercise(case, "failed", 1, "无法确认模组")
 exercise("settings", start=1, vendor="Quectel", stale=True)
+exercise("same", "restored", 1, "仍然读到原卡", vendor="Quectel")
 for case in ("fallback", "hold", "sourceempty", "ccid", "refresh", "lostreply", "delay"):
     exercise(case)
 exercise("both", "offline", 4)

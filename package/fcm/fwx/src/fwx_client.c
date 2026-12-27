@@ -545,7 +545,11 @@ int __af_visit_info_report(af_client_info_t *node)
 	af_send_msg_to_user(out, strlen(out));
 	cJSON_Delete(root_obj);
 
-	memset(&node->period_flow, 0x0, sizeof(node->period_flow));
+	/* Reports use whole KiB. Keep the remainder for the next report. */
+	node->period_flow.up_bytes &= 1023;
+	node->period_flow.down_bytes &= 1023;
+	node->period_flow.up_pkts = 0;
+	node->period_flow.down_pkts = 0;
 
 	kfree(out);
 	return 0;

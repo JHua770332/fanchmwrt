@@ -242,6 +242,8 @@ struct json_object *fwx_api_get_global_app_type_stats(struct json_object *req_ob
 void save_global_traffic_stats_to_file(u_int32_t date);
 void save_current_global_traffic_backup(void);
 void load_current_global_traffic_backup(void);
+void record_hourly_traffic(daily_hourly_stat_t *stats, int hour,
+                           unsigned long long up, unsigned long long down);
 void get_global_traffic_stats(traffic_stat_t *traffic_array);
 struct json_object *fwx_api_get_global_traffic_stats(struct json_object *req_obj);
 void reset_online_session_stat(client_node_t *client, u_int32_t start_time);

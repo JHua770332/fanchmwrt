@@ -3029,6 +3029,7 @@ u_int32_t get_today_start_timestamp(void) {
     tm_info->tm_hour = 0;
     tm_info->tm_min = 0;
     tm_info->tm_sec = 0;
+    tm_info->tm_isdst = -1;
     return (u_int32_t)mktime(tm_info);
 }
 
@@ -3527,6 +3528,10 @@ static void archive_stale_global_traffic_backups(u_int32_t today)
         if (ensure_dir_exists(target_dir) != 0)
             goto next;
         snprintf(target_path, sizeof(target_path), "%s/%s", target_dir, entry->d_name);
+        /* A completed archive takes precedence over an older periodic backup.
+         * The two data directories can also point at the same file. */
+        if (access(target_path, F_OK) == 0)
+            goto next;
         json_string = json_object_to_json_string_ext(json_obj, JSON_C_TO_STRING_PRETTY);
         fp = fopen(target_path, "w");
         if (fp) {
@@ -3637,8 +3642,30 @@ void load_current_global_traffic_backup(void)
 
 
 
+static void roll_global_traffic(u_int32_t today)
+{
+    if (!today || g_global_traffic_date == today)
+        return;
+    if (g_global_traffic_date)
+        save_global_traffic_stats_to_file(g_global_traffic_date);
+    memset(g_global_hourly_traffic, 0, sizeof(g_global_hourly_traffic));
+    g_global_traffic_date = today;
+}
+
+void record_hourly_traffic(daily_hourly_stat_t *stats, int hour,
+                           unsigned long long up, unsigned long long down)
+{
+    if (!stats || hour < 0 || hour >= HOURS_PER_DAY || (!up && !down))
+        return;
+    roll_global_traffic(stats->date);
+    stats->hourly_traffic[hour].up_bytes += up;
+    stats->hourly_traffic[hour].down_bytes += down;
+    g_global_hourly_traffic[hour].up_bytes += up;
+    g_global_hourly_traffic[hour].down_bytes += down;
+}
+
 void check_and_archive_all_clients(void) {
-	int i, j;
+	int i;
     client_node_t *node = NULL;
     time_t now = time(NULL);
     struct tm *tm_info = localtime(&now);
@@ -3684,9 +3711,8 @@ void check_and_archive_all_clients(void) {
         save_client_visit_data_to_file(node, yesterday);
         
         
-        if (node->daily_stats.date == yesterday) {
-            save_daily_stats_to_file(node, yesterday);
-        }
+        /* Save before resetting visits. New-day reports may already be present. */
+        get_today_stat(node);
         if (node->daily_top_apps_stats.date == yesterday) {
             save_daily_top_apps_stats_to_file(node, yesterday);
         }
@@ -3709,19 +3735,6 @@ void check_and_archive_all_clients(void) {
         }
         
         
-        node->daily_stats.date = today;
-        node->daily_stats.is_today = 1;
-        for (i = 0; i < HOURS_PER_DAY; i++) {
-            for (j = 0; j < TOP_APP_PER_HOUR; j++) {
-                node->daily_stats.hourly_top_apps[i][j] = -1;
-            }
-            
-            node->daily_stats.hourly_traffic[i].up_bytes = 0;
-            node->daily_stats.hourly_traffic[i].down_bytes = 0;
-            node->daily_stats.hourly_online_time[i] = 0;
-            node->daily_stats.hourly_active_time[i] = 0;
-        }
-        
         node->daily_top_apps_stats.date = today;
         node->daily_top_apps_stats.is_today = 1;
         node->daily_top_apps_stats.count = 0;
@@ -3740,18 +3753,8 @@ void check_and_archive_all_clients(void) {
     }
     
     
-    if (g_global_traffic_date != 0 && g_global_traffic_date != today) {
-        save_global_traffic_stats_to_file(g_global_traffic_date);
-    }
-    
-    
-    if (g_global_traffic_date != today) {
-        memset(g_global_hourly_traffic, 0, sizeof(g_global_hourly_traffic));
-        g_global_traffic_date = today;
-        LOG_DEBUG("Reset global traffic stats for new day\n");
-    }
-    
-    
+    roll_global_traffic(today);
+
     global_app_type_record_t *record = NULL, *tmp_record = NULL;
     list_for_each_entry_safe(record, tmp_record, &global_hourly_records, list) {
         list_del(&record->list);
@@ -4367,13 +4370,7 @@ void get_global_traffic_stats(traffic_stat_t *traffic_array) {
         return;
     
     
-    u_int32_t today = get_today_start_timestamp();
-    if (g_global_traffic_date != today) {
-        memset(g_global_hourly_traffic, 0, sizeof(g_global_hourly_traffic));
-        g_global_traffic_date = today;
-    }
-    
-    
+    roll_global_traffic(get_today_start_timestamp());
     memcpy(traffic_array, g_global_hourly_traffic, sizeof(g_global_hourly_traffic));
 }
 

@@ -7016,6 +7016,39 @@ struct json_object *fwx_api_get_global_app_type_stats(struct json_object *req_ob
 }
 
 
+/* A day is either a complete set of hourly counters or unavailable.
+ * Do not treat a missing/truncated file as a day with zero traffic. */
+static struct json_object *read_traffic_hours(const char *date)
+{
+    char path[512];
+    struct json_object *file, *hours;
+    int i;
+    snprintf(path, sizeof(path), "%s/global/stats/traffic_%s.json", get_history_data_root_dir(), date);
+    file = json_object_from_file(path);
+    if (!file)
+        return NULL;
+    hours = json_object_object_get(file, "hourly_traffic");
+    if (!json_object_is_type(hours, json_type_array) || json_object_array_length(hours) != HOURS_PER_DAY)
+        goto invalid;
+    for (i = 0; i < HOURS_PER_DAY; i++) {
+        struct json_object *row = json_object_array_get_idx(hours, i);
+        struct json_object *hour = json_object_object_get(row, "hour");
+        struct json_object *traffic = json_object_object_get(row, "traffic");
+        struct json_object *up = json_object_object_get(traffic, "up_bytes");
+        struct json_object *down = json_object_object_get(traffic, "down_bytes");
+        if (!json_object_is_type(hour, json_type_int) || json_object_get_int64(hour) != i ||
+            !json_object_is_type(up, json_type_int) || json_object_get_int64(up) < 0 ||
+            !json_object_is_type(down, json_type_int) || json_object_get_int64(down) < 0)
+            goto invalid;
+    }
+    json_object_get(hours);
+    json_object_put(file);
+    return hours;
+invalid:
+    json_object_put(file);
+    return NULL;
+}
+
 struct json_object *fwx_api_get_global_traffic_stats(struct json_object *req_obj) {
     struct json_object *date_obj = json_object_object_get(req_obj, "date");
     int hour;
@@ -7039,7 +7072,8 @@ struct json_object *fwx_api_get_global_traffic_stats(struct json_object *req_obj
         
         json_object_object_add(data_obj, "date", json_object_new_int64(today));
         json_object_object_add(data_obj, "is_today", json_object_new_int(1));
-        
+        json_object_object_add(data_obj, "available", json_object_new_int(1));
+
         struct json_object *hourly_array = json_object_new_array();
         for (hour = 0; hour < HOURS_PER_DAY; hour++) {
             struct json_object *hour_obj = json_object_new_object();
@@ -7063,30 +7097,13 @@ struct json_object *fwx_api_get_global_traffic_stats(struct json_object *req_obj
             strftime(date_str, sizeof(date_str), "%Y-%m-%d", tm_info);
         }
         
-        char file_path[512] = {0};
-        snprintf(file_path, sizeof(file_path), "%s/global/stats/traffic_%s.json", get_history_data_root_dir(), date_str);
-        
-        
-        struct json_object *file_json = json_object_from_file(file_path);
-        if (!file_json) {
-            json_object_put(data_obj);
-            return fwx_gen_api_response_data(API_CODE_ERROR, NULL);
-        }
-        
-        
+        struct json_object *hours = read_traffic_hours(date_str);
         json_object_object_add(data_obj, "date", json_object_new_int64(target_date));
         json_object_object_add(data_obj, "is_today", json_object_new_int(0));
-        
-        struct json_object *hourly_traffic = json_object_object_get(file_json, "hourly_traffic");
-        if (hourly_traffic) {
-            json_object_object_add(data_obj, "hourly_traffic", hourly_traffic);
-        } else {
-            json_object_object_add(data_obj, "hourly_traffic", json_object_new_array());
-        }
-        
-        json_object_put(file_json);
+        json_object_object_add(data_obj, "available", json_object_new_int(hours != NULL));
+        json_object_object_add(data_obj, "hourly_traffic", hours ? hours : json_object_new_array());
     }
-    
+
     return fwx_gen_api_response_data(API_CODE_SUCCESS, data_obj);
 }
 
@@ -7163,8 +7180,20 @@ struct json_object *fwx_api_get_history_traffic_stats(struct json_object *req_ob
         days = 365;
     }
 
+    time_t midnight = today;
+    struct tm local_day = {0};
+    traffic_stat_t traffic_array[HOURS_PER_DAY];
+    /* Roll over before opening yesterday's archive, even just after midnight. */
+    get_global_traffic_stats(traffic_array);
+    localtime_r(&midnight, &local_day);
     for (i = days - 1; i >= 0; i--) {
-        u_int32_t date = today - (u_int32_t)(i * SECONDS_PER_DAY);
+        struct tm day = local_day;
+        int available = (i == 0);
+        day.tm_mday -= i;
+        day.tm_isdst = -1;
+        u_int32_t date = (u_int32_t)mktime(&day);
+        if (i == days - 1)
+            json_object_object_add(data_obj, "start_date", json_object_new_int64(date));
         unsigned long long day_up = 0;
         unsigned long long day_down = 0;
         char date_str[32] = {0};
@@ -7174,33 +7203,20 @@ struct json_object *fwx_api_get_history_traffic_stats(struct json_object *req_ob
 
         if (date == today) {
             int hour;
-            traffic_stat_t traffic_array[HOURS_PER_DAY];
-
-            get_global_traffic_stats(traffic_array);
             for (hour = 0; hour < HOURS_PER_DAY; hour++) {
                 day_up += traffic_array[hour].up_bytes;
                 day_down += traffic_array[hour].down_bytes;
             }
-            json_object_object_add(day_obj, "is_today", json_object_new_int(1));
         } else if (date_str[0]) {
-            char file_path[512] = {0};
-            struct json_object *file_json = NULL;
-            struct json_object *hourly_traffic = NULL;
-
-            snprintf(file_path, sizeof(file_path), "%s/global/stats/traffic_%s.json",
-                     get_history_data_root_dir(), date_str);
-            file_json = json_object_from_file(file_path);
-            if (file_json) {
-                if (json_object_object_get_ex(file_json, "hourly_traffic", &hourly_traffic)) {
-                    sum_hourly_traffic_array(hourly_traffic, &day_up, &day_down);
-                }
-                json_object_put(file_json);
+            struct json_object *hours = read_traffic_hours(date_str);
+            if (hours) {
+                available = 1;
+                sum_hourly_traffic_array(hours, &day_up, &day_down);
+                json_object_put(hours);
             }
-            json_object_object_add(day_obj, "is_today", json_object_new_int(0));
-        } else {
-            json_object_object_add(day_obj, "is_today", json_object_new_int(0));
         }
-
+        json_object_object_add(day_obj, "is_today", json_object_new_int(i == 0));
+        json_object_object_add(day_obj, "available", json_object_new_int(available));
         total_up += day_up;
         total_down += day_down;
 
@@ -7213,7 +7229,6 @@ struct json_object *fwx_api_get_history_traffic_stats(struct json_object *req_ob
     }
 
     json_object_object_add(data_obj, "days", json_object_new_int(days));
-    json_object_object_add(data_obj, "start_date", json_object_new_int64(today - (u_int32_t)((days - 1) * SECONDS_PER_DAY)));
     json_object_object_add(data_obj, "end_date", json_object_new_int64(today));
     json_object_object_add(data_obj, "total_up_bytes", json_object_new_int64(total_up));
     json_object_object_add(data_obj, "total_down_bytes", json_object_new_int64(total_down));
@@ -7331,7 +7346,11 @@ struct json_object *fwx_api_get_daily_top_users(struct json_object *req_obj) {
     }
     
     
-    int return_count = (user_count < 8) ? user_count : 8;
+    struct json_object *requested = json_object_object_get(req_obj, "limit");
+    int limit = requested ? json_object_get_int(requested) : 8;
+    if (limit < 1) limit = 8;
+    if (limit > 128) limit = 128;
+    int return_count = (user_count < limit) ? user_count : limit;
     LOG_DEBUG("fwx_api_get_daily_top_users: return_count = %d\n", return_count);
     
     

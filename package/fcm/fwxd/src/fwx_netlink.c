@@ -23,10 +23,6 @@
 
 #define REPORT_INTERVAL_SECS 60
 
-
-extern traffic_stat_t g_global_hourly_traffic[HOURS_PER_DAY];
-extern u_int32_t g_global_traffic_date;
-
 void fwx_netlink_handler(struct uloop_fd *u, unsigned int ev)
 {
     int ret;
@@ -157,10 +153,6 @@ void fwx_netlink_handler(struct uloop_fd *u, unsigned int ev)
     update_client_daily_summary(node, cur_time_t, total_up_bytes, total_down_bytes,
                                 REPORT_INTERVAL_SECS, json_object_object_get(root, "visit_info"));
     u_int32_t today_start = get_today_start_timestamp();
-    if ((u_int32_t)cur_time.tv_sec >= today_start && ((u_int32_t)cur_time.tv_sec - today_start) < 120) {
-        json_object_put(root);
-        return;
-    }
     struct tm *tm_info = localtime(&cur_time_t);
     int hour = -1;
     if (tm_info) {
@@ -170,7 +162,15 @@ void fwx_netlink_handler(struct uloop_fd *u, unsigned int ev)
     daily_hourly_stat_t *today_stat = NULL;
     if (hour >= 0 && hour < HOURS_PER_DAY) {
         today_stat = get_today_stat(node);
-        
+        record_hourly_traffic(today_stat, hour, total_up_bytes, total_down_bytes);
+    }
+
+    /* Keep the archive grace period for visit records only. */
+    if ((u_int32_t)cur_time.tv_sec >= today_start && ((u_int32_t)cur_time.tv_sec - today_start) < 120) {
+        json_object_put(root);
+        return;
+    }
+    if (hour >= 0 && hour < HOURS_PER_DAY) {
         if (node->online == 1) {
             if (today_stat) {
                 today_stat->hourly_online_time[hour] += REPORT_INTERVAL_SECS;
@@ -190,24 +190,6 @@ void fwx_netlink_handler(struct uloop_fd *u, unsigned int ev)
     }
     
     
-    if (hour >= 0 && hour < HOURS_PER_DAY && (total_up_bytes > 0 || total_down_bytes > 0)) {
-        if (today_stat) {
-            
-            today_stat->hourly_traffic[hour].up_bytes += total_up_bytes;
-            today_stat->hourly_traffic[hour].down_bytes += total_down_bytes;
-            LOG_DEBUG("fwx_netlink: updated hourly_traffic[%d] for %s: up_bytes=%llu, down_bytes=%llu\n",
-                     hour, mac, today_stat->hourly_traffic[hour].up_bytes, today_stat->hourly_traffic[hour].down_bytes);
-        }
-        
-        
-        u_int32_t today = get_today_start_timestamp();
-        if (g_global_traffic_date != today) {
-            memset(g_global_hourly_traffic, 0, sizeof(g_global_hourly_traffic));
-            g_global_traffic_date = today;
-        }
-        g_global_hourly_traffic[hour].up_bytes += total_up_bytes;
-        g_global_hourly_traffic[hour].down_bytes += total_down_bytes;
-    }
     update_online_session_flow(node, total_up_bytes, total_down_bytes);
     
     struct json_object *visit_array = json_object_object_get(root, "visit_info");

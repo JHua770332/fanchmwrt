@@ -1,0 +1,149 @@
+<%+header%>
+<link rel="stylesheet" href="<%=resource%>/css/common.css?v=1.0">
+<script src="<%=resource%>/echarts.min.js?v=1.0"></script>
+<style>
+#traffic {
+  --ink:#172e48; --sub:#546981; --line:rgba(87,119,153,.19); --sheet:#fff;
+  --tint:var(--fwx-tint-text,#225db0); --wash:hsla(var(--fwx-hue,215),78%,54%,.1);
+  --down:#3479df; --up:#09a887; --soft:rgba(119,144,172,.09);
+  margin:0 auto; padding:12px 6px 28px; max-width:1280px; color:var(--ink);
+  font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
+  font-variant-numeric:tabular-nums; overflow-wrap:anywhere; container-type:inline-size;
+}
+[data-darkmode="true"] #traffic {
+  --ink:#f2f7ff; --sub:#bdcde1; --line:rgba(179,206,244,.2); --sheet:#202c40;
+  --tint:var(--fwx-tint-text,#a4ccff); --wash:hsla(var(--fwx-hue,215),90%,66%,.16);
+  --down:#74acff; --up:#39d7b7;
+}
+#traffic, #traffic * { box-sizing:border-box; min-width:0 }
+#traffic [hidden] { display:none!important }
+#traffic .spread, #traffic .group { display:flex; flex-wrap:wrap; align-items:center; gap:10px }
+#traffic .spread { justify-content:space-between }
+#traffic .heading { font-weight:700; font-size:23px; letter-spacing:.02em }
+#traffic .title { font-size:16px; font-weight:650 }
+#traffic .hint, #traffic small { color:var(--sub); font:inherit; font-size:12px }
+#traffic .hint { font-size:13px }
+#traffic .box {
+  padding:18px 20px; margin:14px 0 0; border-radius:20px;
+  border:1px solid var(--fwx-glass-edge,var(--line)); background:var(--fwx-glass-card,var(--sheet));
+  box-shadow:var(--fwx-glass-shadow,0 4px 15px #17345308);
+}
+#traffic button, #traffic input {
+  appearance:none; display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  margin:0; padding:7px 14px; width:auto; max-width:100%; height:auto; min-height:36px;
+  border-radius:24px; border:1px solid var(--line); font:inherit; font-size:13px; font-weight:550;
+  text-shadow:none; box-shadow:none; white-space:normal; cursor:pointer; color:var(--tint); background:var(--soft);
+}
+#traffic input { color:var(--ink); cursor:text; width:220px; font-weight:400 }
+#traffic input::placeholder { color:var(--sub) }
+#traffic button:hover:not(:disabled) { background:var(--wash); border-color:var(--tint) }
+#traffic button:disabled { opacity:.48; cursor:default }
+#traffic button:focus-visible, #traffic input:focus-visible { outline:2px solid var(--tint); outline-offset:2px }
+#traffic svg.icon { flex:none; width:16px; height:16px; stroke:currentColor; stroke-width:1.8; fill:none; stroke-linecap:round; stroke-linejoin:round }
+#traffic .tabs { margin:0; padding:4px; gap:3px; border-radius:22px; background:var(--soft) }
+#traffic .tabs button { flex:auto; border-color:transparent; min-height:32px; padding:5px 13px; color:var(--sub); background:transparent }
+#traffic .tabs button[aria-pressed=true] { color:var(--tint); background:var(--sheet); box-shadow:0 2px 7px #1a35551a }
+#traffic .filters { margin-top:16px }
+#traffic .metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin-top:14px }
+#traffic .metrics .box { margin:0; padding:16px 18px }
+#traffic .metrics .box:first-child { background:linear-gradient(115deg,var(--wash),transparent),var(--fwx-glass-card,var(--sheet)) }
+#traffic .caption { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--sub) }
+#traffic .value { display:block; font-size:clamp(20px,2.4cqw,29px); line-height:1.4; font-weight:680; margin:6px 0 2px }
+#traffic .dot { display:inline-block; width:10px; height:10px; border-radius:4px; background:var(--down); margin-right:5px }
+#traffic .upload { background:var(--up) }
+#traffic .chart { width:100%; height:238px; margin-top:12px }
+#traffic .legend { color:var(--sub); font-size:13px; gap:16px }
+#traffic .message { text-align:center; padding:28px 8px; color:var(--sub) }
+#traffic .foot { padding:10px 2px 0 }
+#traffic .row { margin:0; display:grid; grid-template-columns:minmax(0,1.65fr) repeat(3,minmax(0,1fr)) minmax(0,1.1fr);
+  align-items:center; gap:14px; padding:12px 6px; text-align:right; border-top:1px solid var(--line) }
+#traffic .row:first-child { margin-top:14px; border:0; background:var(--soft); padding:8px 6px; border-radius:10px; color:var(--sub); font-size:12px }
+#traffic .row > :first-child { text-align:left }
+#traffic .row small { display:block }
+#traffic .row .link { background:transparent; padding:0; justify-content:flex-start; min-height:26px; border:0; text-align:left; font-size:14px; border-radius:0; font-weight:600 }
+#traffic .row .link:hover { background:none; text-decoration:underline }
+#traffic .share { display:flex; align-items:center; gap:8px; justify-content:flex-end }
+#traffic .track { flex:1; max-width:88px; height:6px; background:var(--soft); border-radius:10px; overflow:hidden }
+#traffic .track i { display:block; height:100%; background:var(--down); border-radius:10px }
+#traffic .pager { border-top:1px solid var(--line); padding-top:12px }
+#traffic .device { margin-top:14px; padding:12px 16px; background:var(--wash); border-radius:16px }
+@container (max-width:840px) {
+  #traffic .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px }
+  #traffic .metrics .box { padding:12px 14px }
+  #traffic .track { display:none }
+}
+@container (max-width:640px) {
+  #traffic .box { padding:14px 12px; border-radius:16px }
+  #traffic .filters .tabs { margin:0!important; width:100%; gap:0 }
+  #traffic .tabs button { padding:5px 6px; font-size:12px }
+  #traffic .group { gap:6px }
+  #traffic .chart { height:196px }
+  #traffic .row { grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; padding:11px 1px; text-align:left; font-size:13px }
+  #traffic .row:first-child { display:none }
+  #traffic .row > :first-child { grid-column:1/3; font-weight:600 }
+  #traffic .share { grid-row:1; grid-column:3; font-size:12px; color:var(--sub) }
+  #traffic .row .amount::before { display:block; content:attr(data-label); font-size:11px; color:var(--sub); font-weight:400 }
+  #traffic .row > :nth-child(4) { text-align:right }
+  #traffic .row > :nth-child(3) { text-align:center }
+  #traffic .list { margin-top:12px }
+  #traffic .tools { width:100% }
+  #traffic input { flex:1; width:130px }
+  #traffic .hint { font-size:12px }
+}
+@container (max-width:365px) {
+  #traffic .heading { font-size:20px }
+  #traffic .metrics .box { padding:10px }
+  #traffic .value { font-size:17px }
+  #traffic button { padding:6px 9px }
+  #traffic .filters .tabs button { padding:5px 2px; font-size:11px }
+  #traffic .row { font-size:12px }
+}
+</style>
+<div id="traffic" data-api="<%=url('admin/traffic_stat_api')%>">
+  <div class="spread">
+    <div><div class="heading" role="heading" aria-level="2">流量统计</div><div class="hint" id="tr-time" role="status">正在读取路由器数据…</div></div>
+    <button id="tr-refresh"><svg class="icon" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>刷新</button>
+  </div>
+  <div class="spread filters">
+    <div class="tabs group" id="tr-period" aria-label="统计周期">
+      <button data-period="today">今天</button><button data-period="yesterday">昨天</button>
+      <button data-period="week">近 7 天</button><button data-period="month">近 30 天</button><button data-period="mtd">本月</button>
+    </div>
+    <span class="hint" id="tr-range"></span>
+  </div>
+  <div class="device spread" id="tr-focus" hidden><strong id="tr-name"></strong><button id="tr-back">返回全部终端</button></div>
+  <div id="tr-status" class="message" role="status" hidden></div>
+  <div id="tr-report" hidden>
+    <div class="metrics">
+      <div class="box"><div class="caption" id="tr-total-label">总流量</div><span class="value" id="tr-total"></span><small id="tr-avg"></small></div>
+      <div class="box"><div class="caption"><i class="dot"></i>下载</div><span class="value" id="tr-down"></span><small id="tr-down-pct"></small></div>
+      <div class="box"><div class="caption"><i class="dot upload"></i>上传</div><span class="value" id="tr-up"></span><small id="tr-up-pct"></small></div>
+      <div class="box"><div class="caption" id="tr-peak-label"></div><span class="value" id="tr-peak"></span><small id="tr-peak-time"></small></div>
+    </div>
+    <div class="box">
+      <div class="spread">
+        <div class="title" id="tr-trend"></div>
+        <div class="group legend"><span><i class="dot"></i>下载</span><span><i class="dot upload"></i>上传</span></div>
+      </div>
+      <div class="chart" id="tr-chart" aria-label="上传和下载堆叠柱状图"></div>
+      <div class="hint" id="tr-note"></div>
+    </div>
+  </div>
+  <div class="box">
+    <div class="spread">
+      <div class="tabs group" id="tr-tabs"><button id="tr-users">今日设备</button><button id="tr-detail">流量明细</button></div>
+      <div class="group tools">
+        <input type="search" id="tr-search" aria-label="搜索今日设备" placeholder="设备名、IP 或 MAC">
+        <button id="tr-export" disabled><svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>导出 CSV</button>
+      </div>
+    </div>
+    <div class="hint foot" id="tr-count" role="status"></div>
+    <div class="list" id="tr-list"></div>
+    <div class="spread pager" id="tr-pager" hidden>
+      <span class="hint" id="tr-page"></span><div class="group"><button id="tr-prev">上一页</button><button id="tr-next">下一页</button></div>
+    </div>
+  </div>
+  <div class="hint foot">按路由器本地时间汇总受统计终端的流量。切换 SIM 卡不会分开计量，实际套餐用量请以运营商为准。</div>
+</div>
+<script src="<%=resource%>/fwx-traffic.js?v=1.0"></script>
+<%+footer%>

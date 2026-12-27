@@ -1,8 +1,140 @@
---- user_detail.htm
-+++ user_detail.htm
-@@ -214 +214 @@
+--- controller/user.lua
++++ controller/user.lua
+@@ -21,0 +22 @@
++	entry({"admin", "fwx", "set_device_type"}, post("set_device_type"), nil).leaf = true
+@@ -164,0 +166,7 @@
++function set_device_type()
++	local http = require "luci.http"
++	local user = require("luci.model.zx_client_types").save(http.formvalue("mac"), http.formvalue("device_type"))
++	http.prepare_content("application/json")
++	http.write_json({ ok = user ~= nil, user = user })
++end
++
+@@ -179,0 +188 @@
++		require("luci.model.zx_client_types").annotate(resp_obj.data.list)
+@@ -490,0 +500 @@
++		require("luci.model.zx_client_types").annotate({resp_obj.data})
+--- view/user/user_status.htm
++++ view/user/user_status.htm
+@@ -753,2 +752,0 @@
+-					var nickname = (user_list[i].nickname || "").trim();
+-					var hostname = (user_list[i].hostname || "").trim();
+@@ -757,2 +755 @@
+-					var list_display_name = nickname || hostname;
+-					var card_title = list_display_name || mac;
++					var list_display_name = client_identity.deviceName(user_list[i]);
+@@ -853 +850 @@
+-						name: card_title, identity: identity, policy: pcStatusKey, blocked: inBlacklist,
++						name: list_display_name, identity: identity, policy: pcStatusKey, blocked: inBlacklist,
+--- view/user/user_detail.htm
++++ view/user/user_detail.htm
+@@ -22,0 +23 @@
++	let identityUser, identityRequest = 0, savingType = false;
+@@ -72 +73 @@
+-		document.title = pageTitle + ' - ' + mac;
++		document.title = pageTitle;
+@@ -199,0 +201,36 @@
++	function updateDeviceTitle() {
++		if (!identityUser) return;
++		const name = client_identity.deviceName({ ...identityUser, nickname: current_nickname });
++		document.getElementById('device-title-mac').textContent = name;
++		document.title = pageTitle + ' - ' + name;
++	}
++
++	function saveDeviceType() {
++		if (savingType || !identityUser) return;
++		const select = document.getElementById('device-type');
++		const button = document.getElementById('device-type-save');
++		const selected = select.value;
++		const device = identityUser.mac;
++		savingType = button.disabled = select.disabled = true;
++		++identityRequest;
++		$.ajax({
++			url: '<%=url("admin/fwx/set_device_type")%>', type: 'POST', dataType: 'json', timeout: 10000,
++			data: { token: '<%=dsp.context.authtoken or ""%>', mac: device, device_type: selected }
++		}).done(function(result) {
++			const user = result && result.user;
++			if (!user || !result.ok || user.mac !== device || (user.device_type || 'auto') !== selected) {
++				show_detail_toast('设备类型保存失败，请刷新后重试', true);
++				return;
++			}
++			identityUser = user;
++			render_user_identity(user);
++			updateDeviceTitle();
++			show_detail_toast(selected === 'auto' ? '已恢复自动识别' : '设备类型已保存', false);
++		}).fail(function() {
++			show_detail_toast('无法确认保存结果，请刷新后检查', true);
++		}).always(function() {
++			select.value = identityUser.device_type || 'auto';
++			savingType = button.disabled = select.disabled = false;
++		});
++	}
++
+@@ -200,0 +238,2 @@
++		if (savingType) return;
++		const request = ++identityRequest;
+@@ -204 +243 @@
+-				if (data && data.mac) {
++				if (request === identityRequest && data && data.mac) {
+@@ -212,0 +252,3 @@
++		const pending = identity.icon === 'apple' ? 'Apple 设备 · 系统待确认' : '待确认';
++		const iconKey = /^(macos|ios|ipados)$/i.test(identity.system) ? 'apple' :
++			identity.system.toLowerCase() || identity.icon;
+@@ -214 +256 @@
 -			['<%:Operating system%>', identity.system, !identity.brand],
-+			['<%:Operating system%>', identity.system, /^(macos|ios)$/i.test(identity.system) ? 'apple' : identity.system.toLowerCase()],
-@@ -230 +230 @@
++			['<%:Operating system%>', identity.system || pending, iconKey],
+@@ -230 +272 @@
 -			const icon = field[2] && client_identity.logo(identity.icon);
 +			const icon = field[2] && client_identity.logo(field[2]);
+@@ -248 +290,7 @@
+-		document.getElementById('basic_info_hostname').textContent = user.hostname || '--';
++		document.getElementById('basic_info_hostname').textContent =
++			/^(?:\*|--?|unknown)?$/i.test((user.hostname || '').trim()) ? '未上报' : user.hostname;
++		identityUser = user;
++		updateDeviceTitle();
++		document.getElementById('device-type').value = user.device_type || 'auto';
++		document.getElementById('device-type').disabled = false;
++		document.getElementById('device-type-save').disabled = false;
+@@ -503,0 +552 @@
++				updateDeviceTitle();
+@@ -1958,0 +2008,18 @@
++							<td class="td"><label for="device-type"><strong>设备类型</strong></label></td>
++							<td class="td" colspan="3">
++								<div class="device-type-editor">
++									<select id="device-type" disabled>
++										<option value="auto">自动识别</option>
++										<option value="iphone">iPhone</option>
++										<option value="ipad">iPad</option>
++										<option value="mac">Mac</option>
++										<option value="android">Android</option>
++										<option value="windows">Windows</option>
++										<option value="linux">Linux</option>
++									</select>
++									<button type="button" disabled id="device-type-save" class="cbi-button cbi-button-apply" onclick="saveDeviceType()">保存</button>
++									<small>仅对当前 MAC 地址生效。</small>
++								</div>
++							</td>
++						</tr>
++						<tr class="tr">
+@@ -2152,0 +2220,9 @@
++	.device-type-editor {
++		display: flex;
++		flex-wrap: wrap;
++		gap: 8px;
++		align-items: center;
++		white-space: normal;
++	}
++	#device-type { width: 10em !important; min-width: 0 !important; max-width: 100%; }
++	.device-type-editor small { opacity: .8; line-height: 1.5; }
+@@ -2153,0 +2230 @@
++		overflow-wrap: anywhere;
+@@ -2648,9 +2724,0 @@
+-
+-<script type="text/javascript">
+-	if (mac) {
+-		var titleMac = document.getElementById('device-title-mac');
+-		if (titleMac) {
+-			titleMac.textContent = mac;
+-		}
+-	}
+-</script>

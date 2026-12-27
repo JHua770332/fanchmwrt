@@ -15,6 +15,8 @@ const part = (s, start, end) => {
   assert.ok(a >= 0 && b > a, start);
   return s.slice(a, b);
 };
+const fwx = read('package/fcm/fwx/src/fwx_client_identity.c');
+const users = read('package/fcm/fwxd/src/fwx_user.c');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zx-route-'));
 try {
   const test = String.raw`#include <assert.h>
@@ -22,22 +24,33 @@ try {
 #include <string.h>
 #include <strings.h>
 #include <ctype.h>
+#include <stdbool.h>
 struct json_object { int unused; };
 static int json_object_object_length(struct json_object *samples) { return 1; }
-typedef struct {const char *brand, *oui_brand, *os, *model, *hostname;} client_node_t;
+typedef struct {const char *brand, *oui_brand, *os, *model, *hostname, *mac; int is_wireless;} client_node_t;
 static const char *brand, *os;
 #define json_object_new_string(x) (x)
 static void json_object_object_add(struct json_object *obj, const char *k, const char *value) {
     if (!strcmp(k, "os")) os=value;
     if (!strcmp(k, "brand")) brand=value;
 }
-${part(ubus,'static int mac_product(', 'void all_users_callback(')}
+${part(ubus,'static const char *apple_product(', 'void all_users_callback(')}
 static void identity(const char *name, const char *model, const char *vendor, const char *reported,
                      const char *want, const char *logo) {
-    client_node_t client = {"",vendor,reported,model,name};
+    client_node_t client = {"",vendor,reported,model,name,"00:11:22:33:44:55",1};
     os = brand = "";
     add_client_identity(NULL, &client);
     assert(!strcmp(os,want) && !strcmp(brand,logo));
+}
+${part(users,'static void cache_identity_field(', 'static void update_client_identity(')}
+${part(fwx,'enum client_identity_pending {','static const struct client_brand_rule')}
+${part(fwx,'static int client_identity_contains(', 'static int client_identity_match_host(')}
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+typedef struct { struct { const char *ua_pos; int ua_len, match; } http; } flow_info_t;
+${part(fwx,'static const char *client_identity_match_os(', 'void client_identity_observe(')}
+static const char *identify(const char *ua, int pending) {
+    flow_info_t flow = {{ua, (int)strlen(ua), 1}};
+    return client_identity_match_os(&flow, pending);
 }
 static int json_object_object_get(struct json_object *samples, const char *name) {
     (void)samples;
@@ -73,7 +86,39 @@ int main(void) {
     identity("iMac","","","macos","macos","Apple");
     identity("MAC-01","","","windows","windows","");
     identity("iPhone","","Apple","ios","ios","Apple");
-    identity("iPad","","Apple","","","Apple");
+    identity("iPad","","Apple","","ipados","Apple");
+    identity("Office-iPad-Pro-2.local","","Apple","macos","ipados","Apple");
+    identity("","iPad13,4","","windows","ipados","Apple");
+    identity("","iPhone14,2","","windows","ios","Apple");
+    identity("Home-iPhone-15-Pro","","","windows","ios","Apple");
+    identity("","","Apple","windows","","Apple");
+    identity("","","","windows","windows","");
+    identity("iPhone","","Lenovo","windows","windows","Lenovo");
+    client_node_t wifi = {"",NULL,"windows","","","02:11:22:33:44:55",1};
+    os = brand = "";
+    add_client_identity(NULL, &wifi);
+    assert(!*os && !*brand);
+    wifi.hostname = "DESKTOP-123";
+    add_client_identity(NULL, &wifi);
+    assert(!strcmp(os,"windows"));
+    wifi.hostname = ""; wifi.is_wireless = 0; os = "";
+    add_client_identity(NULL, &wifi);
+    assert(!strcmp(os,"windows"));
+    assert(!strcmp(identify("iPad CPU OS", IDENTITY_NEED_OS),"ipados"));
+    assert(!strcmp(identify("iPhone OS", IDENTITY_CHECK_IOS),"ios"));
+    assert(!strcmp(identify("iPad CPU OS", IDENTITY_CHECK_IOS),"ipados"));
+    assert(!identify("Windows Phone like iPhone", IDENTITY_CHECK_IOS));
+    assert(!identify("Android iPhone", IDENTITY_CHECK_IOS));
+    assert(!identify("Macintosh", IDENTITY_CHECK_IOS));
+    char value[32]="windows", android[]="android", apple[]=" ios ", win[]="windows";
+    cache_identity_field(value,sizeof(value),android,true);
+    assert(!strcmp(value,"windows"));
+    cache_identity_field(value,sizeof(value),apple,true);
+    cache_identity_field(value,sizeof(value),win,true);
+    assert(!strcmp(value,"ios"));
+    strcpy(value,"linux");
+    cache_identity_field(value,sizeof(value),android,true);
+    assert(!strcmp(value,"android"));
     identity("Work-Mac-Pro","","Lenovo","windows","windows","Lenovo");
     identity("MacBook-Pro","","","android","android","");
     identity("DESKTOP-123","","","windows","windows","");

@@ -122,11 +122,12 @@ jobs:
             grep -Fq '智能双栈' "$src"
           done
 
-          # The details row shows the operating system even if the device has a known brand.
           detail="$(find feeds -path '*/luci-app-fwx-user/luasrc/view/user/user_detail.htm' -print -quit)"
           test -n "$detail"
-          patch --batch --forward "$detail" < .github/zx7981pm/user-os-icon.patch
-          grep -Fq 'client_identity.logo(field[2])' "$detail"
+          users="$(dirname "$detail")/../.."
+          patch --batch --forward -p0 -d "$users" < .github/zx7981pm/user-os-icon.patch
+          lua5.1 .github/tests/zx7981pm-users.lua "$users"
+          node .github/tests/zx7981pm-users.js "$users" "$(find feeds -path '*/luci-app-fwx-resources/htdocs/luci-static/resources/fwx-client-identity.js' -print -quit)"
 
       - name: Configure target
         run: |
@@ -421,7 +422,7 @@ jobs:
             - **智能双栈** 保留已有拨号配置。在「蜂窝拨号设置 → 编辑 → 高级设置 → PDP 类型」选择「智能双栈（推荐）」，保存并应用后到拨号概览重新拨号，网络会短暂中断。新建配置默认智能双栈，FM150 仍优先使用 IPv4。支持回退的拨号模式下，若两个协议都未获得可用地址和默认路由，至少等待 60 秒并连续确认 3 次后，本次拨号仅回退一次到 IPv4。
             - **蜂窝联网检测** 在「网络设置 → IPv6 设置」按模组分别查看 IPv4、IPv6 的地址、路由、延迟与故障提示。点击「开始检测」才会 Ping 公共 DNS 并通过 HTTPS 向 ipify 查询公网出口。检测结果不会触发重拨或切卡。
             - **IPv6** 工作模式和接口管理显示无默认路由的原因。IPv6 设置区分蜂窝 PDP、系统默认出口、上游与 LAN 分配。修复启用 5G CPE 后新建有线 WAN6 的备用优先级。保留现有拨号类型。
-            - **终端列表** 结合明确的 Mac 主机名和机型修正 Windows 误识别，详情按操作系统显示图标。
+            - **终端列表** 修复苹果图标点进详情却显示 Windows 的问题。结合主机名、机型和系统信息识别 iPhone、iPad 与 Mac。缺少名称时用设备类型和地址末四位区分。可在详情里保存设备类型，或恢复自动识别。
             - **流量统计** 新增按小时、按日和按终端查询，显示上传、下载、用量占比和高峰时段，支持导出 CSV。修复跨日漏计，区分缺失记录和零用量。统计按终端汇总，不区分 SIM 卡。
             - **蜂窝状态顶栏** 显示运营商、网络制式、RSRQ、SINR、频段 / 带宽、SIM 卡槽状态和 RSRP 信号环。手机窄屏自动分两行，切卡或缺少读数时显示 `--`。
             - **网络拓扑** 「本设备」和详情面板已换为五天线 5G CPE 产品图，适配浅色和深色背景。

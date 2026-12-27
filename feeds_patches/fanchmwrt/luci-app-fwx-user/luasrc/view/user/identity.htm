@@ -1,0 +1,32 @@
+<link rel="stylesheet" href="<%=resource%>/css/client_identity.css">
+<script src="<%=resource%>/fwx-client-identity.js"></script>
+<script>
+(function(identity) {
+	const baseRead = identity.read;
+	identity.read = function(user) {
+		const info = baseRead(user);
+		if (/^ipados$/i.test(info.system)) info.system = 'iPadOS';
+		if (info.icon === 'apple' && /^windows$/i.test(info.system)) info.system = '';
+		if (/^(ios|ipados|macos)$/i.test(info.system)) info.icon = 'apple';
+		return info;
+	};
+
+	identity.deviceName = function(user) {
+		const info = identity.read(user);
+		const valid = value => {
+			const name = String(value || '').trim();
+			if (/^(\*|--?|\(null\)|unknown|null|(?:\d+\.){3}\d+|(?:[a-f\d]{2}[:-]){5}[a-f\d]{2})$/i.test(name)
+				|| name === user.ipv6 || name === user.ip) return '';
+			return name;
+		};
+		const name = valid(user.nickname) || valid(user.hostname);
+		if (name) return name;
+		const type = valid(info.model) ||
+			({ iOS: 'iOS 设备', iPadOS: 'iPad', macOS: 'Mac' })[info.system] ||
+			(info.brand ? info.brand + ' 设备' : info.system ? info.system + ' 设备' :
+			Number(user.is_wireless) === 1 ? '无线设备' : '有线设备');
+		const suffix = identity.macKey(user.mac).replace(/:/g, '').slice(-4).toUpperCase();
+		return type + (/^[0-9A-F]{4}$/.test(suffix) ? ' · ' + suffix : '');
+	};
+})(window.client_identity);
+</script>

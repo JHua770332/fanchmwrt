@@ -2361,7 +2361,7 @@ static int pc_get_today_usage_by_mac(const char *target_mac,
 /* An application's first HTTP User-Agent can describe a different OS.
  * Match specific Mac product names, including owner-prefixed DHCP names.
  * Never infer macOS from a MAC address, nickname or Apple OUI alone. */
-static int mac_product(const char *name)
+static const char *apple_product(const char *name)
 {
     static const char *const products[] = {
         "macbook", "macbookair", "macbookpro", "macmini", "macstudio", "macpro", "imac", "imacpro"
@@ -2369,31 +2369,59 @@ static int mac_product(const char *name)
     char text[128];
     size_t n = 0;
     for (; *name && *name != '.' && n < sizeof(text) - 1; name++) {
-        if (*name != '-' && *name != '_' && *name != ' ')
-            text[n++] = tolower((unsigned char)*name);
+        if (*name == '-' || *name == '_' || *name == ' ')
+            continue;
+        /* Ignore the generation in iPhone-15-Pro, but keep digits in unrelated names. */
+        if (isdigit((unsigned char)*name) && n >= 6 && !memcmp(text + n - 6, "iphone", 6))
+            continue;
+        text[n++] = tolower((unsigned char)*name);
     }
     while (n && (isdigit((unsigned char)text[n - 1]) || text[n - 1] == ','))
         n--;
     text[n] = 0;
+    /* DHCP names often end in the product, e.g. "Home-iPad-Pro-2.local". */
+    static const char *const mobile[] = {
+        "iphone", "iphonepro", "iphonepromax", "iphoneplus", "iphonemini", "iphonese",
+        "ipod", "ipodtouch", "ipad", "ipadair", "ipadpro", "ipadmini"
+    };
+    for (size_t i = 0; i < sizeof(mobile) / sizeof(mobile[0]); i++) {
+        size_t len = strlen(mobile[i]);
+        if (n >= len && !strcmp(text + n - len, mobile[i]))
+            return !strncmp(mobile[i], "ipad", 4) ? "ipados" : "ios";
+    }
     for (size_t i = 0; i < sizeof(products) / sizeof(products[0]); i++) {
         size_t len = strlen(products[i]);
         if (n >= len && !strcmp(text + n - len, products[i]))
-            return 1;
+            return "macos";
     }
-    return 0;
+    return NULL;
 }
 
 static void add_client_identity(struct json_object *obj, const client_node_t *client)
 {
     const char *brand = client->brand[0] ? client->brand : client->oui_brand;
     const char *os = client->os;
-    if ((!*os || !strcasecmp(os, "windows") || !strcasecmp(os, "linux")) &&
-        (mac_product(client->model) || ((!brand || !*brand || !strcasecmp(brand, "Apple")) &&
-                                       mac_product(client->hostname)))) {
+    int apple = brand && !strcasecmp(brand, "Apple");
+    int anonymous = !brand || !*brand;
+    const char *product = apple_product(client->model);
+    if (!product && (anonymous || apple))
+        product = apple_product(client->hostname);
+    if (product && (!*os || !strcasecmp(os, "windows") || !strcasecmp(os, "linux") ||
+                    (!strcasecmp(product, "ipados") &&
+                     (!strcasecmp(os, "ios") || !strcasecmp(os, "macos"))))) {
         brand = "Apple";
-        os = "macos";
+        os = product;
+    } else if (!strcasecmp(os, "windows")) {
+        /* A single app UA cannot settle a brand conflict or identify an
+         * otherwise unnamed Wi-Fi client using a locally administered MAC. */
+        int local = client->mac[0] && client->mac[1] && strchr("26aAeE", client->mac[1]);
+        if (apple || (anonymous && local && client->is_wireless && !client->model[0] &&
+                      (!client->hostname[0] || !strcmp(client->hostname, "*") ||
+                       !strcasecmp(client->hostname, client->mac) ||
+                       !strcasecmp(client->hostname, "unknown"))))
+            os = "";
     }
-    if ((!brand || !*brand) && (!strcasecmp(os, "macos") || !strcasecmp(os, "ios")))
+    if (anonymous && (!strcasecmp(os, "macos") || !strcasecmp(os, "ios") || !strcasecmp(os, "ipados")))
         brand = "Apple";
     if (brand && brand[0])
         json_object_object_add(obj, "brand", json_object_new_string(brand));

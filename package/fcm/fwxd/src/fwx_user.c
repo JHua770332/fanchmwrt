@@ -1898,7 +1898,9 @@ void update_client_hostname(void)
     {
         if (strlen(line_buf) <= 16)
             continue;
-        sscanf(line_buf, "%*s %s %s %s", mac_buf, ip_buf, hostname_buf);
+        if (sscanf(line_buf, "%*s %17s %31s %127s", mac_buf, ip_buf, hostname_buf) != 3 ||
+            strlen(mac_buf) != 17)
+            continue;
         client_node_t *node = find_client_node(mac_buf);
         if (!node)
         {
@@ -1910,7 +1912,8 @@ void update_client_hostname(void)
 
         if (strlen(hostname_buf) > 0 && hostname_buf[0] != '*')
         {
-            strncpy(node->hostname, hostname_buf, sizeof(node->hostname));
+            strncpy(node->hostname, hostname_buf, sizeof(node->hostname) - 1);
+            node->hostname[sizeof(node->hostname) - 1] = '\0';
         }
     }
     fclose(fp);
@@ -2415,8 +2418,7 @@ static void cache_identity_field(char *dest, size_t size, char *value, bool is_o
 {
     size_t len;
 
-    /* Only a provisional Linux result may be replaced, and only by Android. */
-    if (dest[0] && (!is_os || strcasecmp(dest, "linux")))
+    if (dest[0] && !is_os)
         return;
     value += strspn(value, " ");
     len = strlen(value);
@@ -2424,7 +2426,9 @@ static void cache_identity_field(char *dest, size_t size, char *value, bool is_o
         value[--len] = '\0';
     if (!len || len >= size || !strcasecmp(value, "unknown"))
         return;
-    if (dest[0] && strcasecmp(value, "android"))
+    /* Mirror the limited refinements accepted by fwx during discovery. */
+    if (dest[0] && !(!strcasecmp(dest, "linux") && !strcasecmp(value, "android")) &&
+        !(!strcasecmp(dest, "windows") && (!strcasecmp(value, "ios") || !strcasecmp(value, "ipados"))))
         return;
     memcpy(dest, value, len + 1);
 }

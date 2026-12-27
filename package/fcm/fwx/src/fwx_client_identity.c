@@ -13,6 +13,7 @@ enum client_identity_pending {
 	IDENTITY_NEED_BRAND = 1 << 0,
 	IDENTITY_NEED_OS = 1 << 1,
 	IDENTITY_CHECK_ANDROID = 1 << 2,
+	IDENTITY_CHECK_IOS = 1 << 3,
 };
 
 static const struct client_brand_rule client_brand_rules[] = {
@@ -108,6 +109,9 @@ void client_identity_get_snapshot(const struct af_client_info *client,
 		snapshot->pending |= IDENTITY_NEED_OS;
 	else if (!strcmp(client->identity.os, "linux"))
 		snapshot->pending |= IDENTITY_CHECK_ANDROID;
+	else if (!strcmp(client->identity.os, "windows") &&
+		 (!client->identity.brand || !strcmp(client->identity.brand, "Apple")))
+		snapshot->pending |= IDENTITY_CHECK_IOS;
 }
 
 static enum client_identity_source
@@ -163,7 +167,7 @@ static const char *client_identity_match_os(const flow_info_t *flow, int pending
 	} rules[] = {
 		{ "Windows Phone", "windows" },
 		{ "iPhone", "ios" },
-		{ "iPad", "ios" },
+		{ "iPad", "ipados" },
 		{ "iPod", "ios" },
 		{ "Windows NT", "windows" },
 		{ "CrOS", "chromeos" },
@@ -175,6 +179,18 @@ static const char *client_identity_match_os(const flow_info_t *flow, int pending
 
 	if (!flow->http.match || !ua || len <= 0)
 		return NULL;
+	/* A later explicit mobile device signature supersedes a desktop UA. */
+	if (pending & IDENTITY_CHECK_IOS) {
+		if (client_identity_contains(ua, len, "Windows") ||
+		    client_identity_contains(ua, len, "Android"))
+			return NULL;
+		if (client_identity_contains(ua, len, "iPad"))
+			return "ipados";
+		if (client_identity_contains(ua, len, "iPhone") ||
+		    client_identity_contains(ua, len, "iPod"))
+			return "ios";
+		return NULL;
+	}
 	/* A generic Linux probe can precede the Android UA on a different host. */
 	if (client_identity_contains(ua, len, "Android"))
 		return "android";
@@ -201,7 +217,7 @@ void client_identity_observe(const struct client_identity_snapshot *snapshot,
 	    (!flow->http.match && !flow->https.match) ||
 	    !client_identity_window_remaining(snapshot->create_jiffies))
 		return;
-	if (snapshot->pending & (IDENTITY_NEED_OS | IDENTITY_CHECK_ANDROID))
+	if (snapshot->pending & (IDENTITY_NEED_OS | IDENTITY_CHECK_ANDROID | IDENTITY_CHECK_IOS))
 		os = client_identity_match_os(flow, snapshot->pending);
 	if (snapshot->pending & IDENTITY_NEED_BRAND) {
 		for (i = 0; i < ARRAY_SIZE(client_brand_rules); i++) {
@@ -223,7 +239,10 @@ void client_identity_observe(const struct client_identity_snapshot *snapshot,
 			client->identity.brand_source = source;
 		}
 		if (os && (!client->identity.os ||
-		    (!strcmp(client->identity.os, "linux") && !strcmp(os, "android"))))
+		    (!strcmp(client->identity.os, "linux") && !strcmp(os, "android")) ||
+		    (!strcmp(client->identity.os, "windows") &&
+		     (!strcmp(os, "ios") || !strcmp(os, "ipados")) &&
+		     (!client->identity.brand || !strcmp(client->identity.brand, "Apple")))))
 			client->identity.os = os;
 	}
 	AF_CLIENT_UNLOCK_W();

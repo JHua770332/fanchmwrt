@@ -7,7 +7,8 @@
 --   admin/modem/webui     WEB界面   (模组总览、管理入口和原厂 Web)
 -- 接口 (leaf, 不在菜单显示):
 --   admin/modem/simslot_status  call  api_status   状态/配置/自动切卡/SIM设置 汇总 JSON
---   admin/modem/webui_status    call  api_webui    模组总览和网卡计数，不返回 SIM 标识
+--   admin/modem/webui_status    call  api_webui    模组总览和网卡计数，仅展示标识尾号
+--   admin/modem/webui_query     post  api_webquery  只读查询及收件箱
 --   admin/modem/cell_status     call  api_cell     顶栏蜂窝信息 (运营商、卡槽和信号)
 --   admin/modem/simslot_logs    call  api_logs     日志尾部
 --   admin/modem/simslot_set     post  api_simset   切换卡槽 (POST + token, 由 post() 入口强制)
@@ -36,6 +37,7 @@ local SIM_LOG   = "/tmp/zx7981pm-sim.log"
 function index()
 	entry({"admin", "modem", "simslot"}, template("zx7981pm_modem/simslot"), "卡槽/UI", 90).dependent = true
 	entry({"admin", "modem", "webui"}, template("zx7981pm_modem/webui"), "WEB界面", 92).dependent = true
+	entry({"admin", "modem", "webui_query"}, post("api_webquery"), nil).leaf = true
 	entry({"admin", "modem", "webui_status"}, call("api_webui"), nil).leaf = true
 	entry({"admin", "modem", "simslot_status"}, call("api_status"), nil).leaf = true
 	entry({"admin", "modem", "cell_status"}, call("api_cell"), nil).leaf = true
@@ -209,16 +211,100 @@ local function web_network(uci, m)
 				for _, item in ipairs(status[family .. "-address"] or {}) do
 					local ip = item.address
 					if ip and not ip:lower():match("^fe[89ab]%x:") then
-						net[family] = net[family] or ip
+						if not net[family] then
+							net[family] = ip
+							net[family .. "_prefix"] = item.mask
+							net[family .. "_iface"] = iface
+						end
 						break
 					end
 				end
+			end
+			for _, route in ipairs(status.route or {}) do
+				local family = route.target == "0.0.0.0" and "ipv4" or route.target == "::" and "ipv6"
+				if family and tonumber(route.mask) == 0 and route.nexthop and net[family .. "_iface"] == iface then
+					net[family .. "_gateway"] = route.nexthop
+				end
+			end
+			for _, ip in ipairs(status["dns-server"] or {}) do
+				local key = (ip:find(":") and "ipv6" or "ipv4") .. "_dns"
+				net[key] = net[key] or {}
+				if #net[key] < 4 then net[key][#net[key]+1] = ip end
 			end
 			-- 双栈常共用一张网卡。只报告标明名称的这一张，避免重复计数。
 			if not net.device then web_counters(net, status) end
 		end
 	end
 	return net
+end
+
+local function mask_id(value)
+	if type(value) == "string" and #value >= 14 and #value <= 22 and value:match("^%x+$") then
+		return "•••• " .. value:sub(-4)
+	end
+end
+
+-- Independent of SIM readiness, so firmware information is available even without a card.
+local function web_profile(raw)
+	local result, carriers = {}, {}
+	for line in raw:gmatch("[^\r\n]+") do
+		local fw = line:match("^FW ([%w%.%+_%-]+)$")
+		if fw and #fw <= 80 and fw:find("%d") then result.firmware = fw end
+		local clock = line:match('^%+CCLK:%s*"(%d%d/%d%d/%d%d,%d%d:%d%d:%d%d[+-]?%d*)"')
+		if clock then result.clock = clock end
+		local reg = line:match("^%+CEREG:%s*%d+,%s*(%d+)")
+		local reg5 = line:match("^%+C5GREG:%s*%d+,%s*(%d+)")
+		if reg then result.reg = tonumber(reg) end
+		if reg5 then result.reg5 = tonumber(reg5) end
+		if line:match("^%+QCAINFO:") or line:match("^%+GTCAINFO:") then
+			local role, a, b = line:match(':%s*"?([PS]CC)%d*"?%s*,%s*(%d+)%s*,%s*(%d+)')
+			if role and #carriers < 12 then
+				local band = line:match('"([%w%-]+ BAND %d+)"')
+				local freq = a
+				if line:match("^%+GTCAINFO:") then
+					-- GTCAINFO uses different positions for the PCC and SCC.
+					local code = a
+					freq = nil
+					if role == "SCC" then
+						code = b
+						freq = line:match('SCC%d*"?%s*,%s*%d+,%s*%d+,%s*%d+,%s*(%d+)')
+					end
+					band = code:match("^50%d+$") and "n" .. code:sub(3) or nil
+				end
+				carriers[#carriers + 1] = {role = role, band = band, arfcn = freq}
+			end
+		end
+	end
+	if #carriers > 0 then result.carriers = carriers end
+	return result
+end
+
+local queries = {profile=true, signal=true, version=true, sim=true, reg=true, reg5=true,
+	operator=true, clock=true, qcell=true, gcell=true, qca=true, gca=true, storage=true, center=true, inbox=true}
+
+function api_webquery()
+	http.header("Cache-Control", "no-store")
+	local name = http.formvalue("query")
+	if not queries[name] then return reply_error("未知查询") end
+	if switching() then return reply_error("切卡中，请稍后再试") end
+	local suffix = name == "profile" and http.formvalue("nr") == "1" and " nr" or ""
+	local raw = util.exec("/usr/bin/zx7981pm-webquery " .. name .. suffix .. " 2>/dev/null") or ""
+	if switching() or not raw:match("%S") then return reply_error("模组忙或暂不支持此查询") end
+	if name == "profile" then
+		return reply({ok=true, profile=web_profile(raw)})
+	elseif name == "inbox" then
+		local sms = json.parse(raw)
+		if type(sms) ~= "table" or type(sms.msg) ~= "table" then return reply_error("未能读取收件箱") end
+		local rows = {}
+		for _, v in ipairs(sms.msg) do
+			if type(v) == "table" then
+				rows[#rows+1] = {sender=v.sender, content=v.content, timestamp=v.timestamp,
+					part=v.part, total=v.total, reference=v.reference}
+			end
+		end
+		return reply({ok=true, messages=rows})
+	end
+	reply({ok=true, text=raw:sub(1, 8192)})
 end
 
 function api_webui()
@@ -230,7 +316,9 @@ function api_webui()
 	if not m or not m.at_port or not m.at_port:match("^/dev/[%w_%.%-]+$") or not fs.access(m.at_port) then
 		return reply({ok = true, state = "未检测到模组 AT 端口"})
 	end
-	local result = {ok = true, model = m.name, port = m.at_port, pdp = m.pdp_type}
+	local result = {ok = true, model = m.name, port = m.at_port, pdp = m.pdp_type,
+		manufacturer = m.manufacturer, dial = m.enable_dial, apn = m.apn,
+		router_time = os.date("%Y-%m-%d %H:%M:%S")}
 	local s = json.parse(util.exec(SIMSTAT .. " --cached 2>/dev/null") or "")
 	if type(s) ~= "table" or tonumber(s.busy) ~= 0 then
 		result.state = type(s) == "table" and tonumber(s.busy) == 1 and "切卡中" or "等待读取模组"
@@ -248,9 +336,14 @@ function api_webui()
 		return reply(result)
 	end
 	result.state = code == 104 and "SIM 就绪，卡号待核验" or "SIM 正常"
+	if code == 12 then
+		result.device_hint, result.card_hint = mask_id(s.imei), mask_id(s.iccid)
+	end
 	result.sample = tonumber(s.ts)
 	result.radio = {operator = s.operator, rat = s.rat, band = s.band, bw = s.bw,
-		rsrp = s.rsrp, rsrq = s.rsrq, sinr = s.sinr, arfcn = s.arfcn, pci = s.pci}
+		rsrp = s.rsrp, rsrq = s.rsrq, sinr = s.sinr, arfcn = s.arfcn, pci = s.pci,
+		plmn = s.plmn, tac = s.tac, cellid = s.cellid, duplex = s.duplex,
+		rssi = s.rssi, service = s.service, anchor = s.anchor, anchor_ids = s.anchor_ids}
 	result.net = web_network(uci, m)
 	if switching() then return reply({ok = true, state = "切卡中"}) end
 	reply(result)

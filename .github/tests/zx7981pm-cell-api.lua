@@ -24,7 +24,7 @@ function entry(path, action, title)
 	return route
 end
 function call(name) return name end
-function post() end
+function post(name) return name end
 function template() end
 dofile("target/linux/mediatek/filogic/base-files/usr/lib/lua/luci/controller/zx7981pm_modem.lua")
 local modem = luci.controller.zx7981pm_modem
@@ -170,7 +170,8 @@ do
 		if iface == "cellv6" then
 			return {up=true, device="wwan1", ["ipv6-address"]={{address="fe80::1"},{address="2001:db8::1"}}}
 		end
-		return {up=ipv4, l3_device="wwan1", ["ipv4-address"]={{address="10.1.2.3"}}}
+		return {up=ipv4, l3_device="wwan1", ["ipv4-address"]={{address="10.1.2.3", mask=24}},
+				["dns-server"]={"10.1.2.1"}, route={{target="0.0.0.0", mask=0, nexthop="10.1.2.1"}}}
 	end
 	local function read()
 		cache_control = nil
@@ -183,7 +184,11 @@ do
 		return response
 	end
 	status = {busy=0,code="12",slotval="1",operator="46001",pci=0,sinr="0",imei="private",imsi="private",iccid="private"}
+	status.imei, status.iccid = "000000000001234", "0000000000000000C234"
 	local result = read()
+	assert(result.device_hint == "•••• 1234" and result.card_hint == "•••• C234")
+	assert(result.net.ipv4_gateway == "10.1.2.1" and result.net.ipv4_dns[1] == "10.1.2.1")
+	assert(result.net.ipv4_prefix == 24 and result.net.ipv4_iface == "cell")
 	assert(result.slot == 2 and result.radio.pci == 0 and result.radio.sinr == "0")
 	assert(result.net.device == "wwan1" and result.net.time == 123.42 and result.net.index == 7)
 	assert(result.net.rx == 0 and result.net.tx == 1234 and result.net.ipv4 and result.net.ipv6 == "2001:db8::1")
@@ -194,7 +199,7 @@ do
 	owners.cell = nil
 	assert(read().net.up == nil)
 	status.code, status.pin_code = "104", "12"
-	assert(read().radio and response.state:find("待核验"))
+	assert(read().radio and response.state:find("待核验") and not response.card_hint)
 	for _, code in ipairs({"0","101","102","103"}) do
 		status.code = code
 		assert(not read().radio and not response.net)
@@ -208,6 +213,58 @@ do
 	assert(not read().radio and not response.net)
 	uci.cursor, fs.access, fs.readfile, util.ubus = oldCursor, oldAccess, oldRead, oldBus
 	print("Cellular WEB overview, SIM privacy, IPv6-only link and modem counter isolation OK")
+end
+
+-- WEB commands are fixed queries. Profile responses never expose the raw transcript.
+do
+	local route = routes["admin/modem/webui_query"]
+	assert(route and route.leaf and route.action == "api_webquery" and not route.title)
+	local util, json = package.loaded["luci.util"], package.loaded["luci.jsonc"]
+	local oldExec, oldParse = util.exec, json.parse
+	local transcript, count = "", 0
+	util.exec = function(cmd)
+		assert(cmd == "/usr/bin/zx7981pm-webquery profile nr 2>/dev/null" or
+		       cmd == "/usr/bin/zx7981pm-webquery inbox 2>/dev/null" or
+		       cmd == "/usr/bin/zx7981pm-webquery signal 2>/dev/null", cmd)
+		count = count + 1
+		return transcript
+	end
+	form = {query = "other"}
+	modem.api_webquery()
+	assert(not response.ok and count == 0)
+	form = {query = "profile", nr = "1"}
+	transcript = [[FW RM500UCNAAR01A01
++CCLK: "26/12/27,13:14:15+32"
++CEREG: 2,5,"00FF"
++C5GREG: 2,1
++QCAINFO: "PCC",636666,12,"NR5G BAND 78",1,10
++QCAINFO: "SCC",502000,12,"NR5G BAND 41",1,11
+private]]
+	modem.api_webquery()
+	local p = response.profile
+	assert(response.ok and not response.text and p.firmware == 'RM500UCNAAR01A01')
+	assert(p.clock == "26/12/27,13:14:15+32" and p.reg == 5 and p.reg5 == 1)
+	assert(#p.carriers == 2 and p.carriers[1].arfcn == "636666" and p.carriers[2].band == "NR5G BAND 41")
+	transcript = [[+GTCAINFO: "PCC",5078,123,500,500
++GTCAINFO: "SCC",1,5041,19,504990,400]]
+	modem.api_webquery()
+	p = response.profile
+	assert(p.carriers[1].band == "n78" and not p.carriers[1].arfcn and p.carriers[2].arfcn == "504990")
+	transcript = ""
+	modem.api_webquery()
+	assert(not response.ok)
+	form = {query = "inbox"}
+	transcript = "messages"
+	json.parse = function() return {msg={{sender="10010",timestamp=12,content="测试",index=123,extra="private"}}} end
+	modem.api_webquery()
+	assert(response.ok and #response.messages == 1 and response.messages[1].content == "测试")
+	assert(not response.messages[1].index and not response.messages[1].extra and not response.text)
+	form = {query = "signal"}
+	transcript = "+CSQ: 16,99"
+	modem.api_webquery()
+	assert(response.ok and response.text == transcript and cache_control == "no-store")
+	util.exec, json.parse = oldExec, oldParse
+	print("Cellular WEB query selection, LTE/NR registration, CA and inbox fields OK")
 end
 
 dofile(".github/tests/zx7981pm-theme.lua")

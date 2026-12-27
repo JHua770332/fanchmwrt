@@ -84,6 +84,10 @@ NR service cell:
 OK
 EOF
 
+cached | python3 -c '
+import sys,json
+s=json.load(sys.stdin)
+assert s["plmn"]=="46000" and s["tac"]=="ABC" and s["cellid"]=="1A",s'
 check_cell 'LTE|3|20|1850|21|-101|-10|6.5' <<'EOF'
 +GTCCINFO: LTE service cell: 1,4,460,01,ABC,1A,1850,21,103,100,60,55,40,20
 EOF
@@ -130,6 +134,59 @@ check_cell 'NR5G-NSA|78||636666|0|-98|-9|15' <<'EOF'
 +QENG: "NR5G-NSA",460,00,0,-90,15,-11,636666,78
 EOF
 
+cp "$work/cell" "$work/previous-cell"
+# The overview reuses the serving-cell reply, including LTE anchor IDs on NSA.
+check_cell 'NR5G-NSA|41|80|504990|0|-98|-9|15' <<'EOF_CELL'
++QENG: "servingcell","NOCONN"
++QENG: "LTE","FDD",460,00,01AF,22,1850,3,5,5,00BC,-98,-9,-70,15
++QENG: "NR5G-NSA",460,00,0,-90,15,-11,504990,41,10
+EOF_CELL
+cached | python3 -c '
+import sys,json
+s=json.load(sys.stdin)
+assert s["plmn"]=="46000" and s["cellid"]=="01AF" and s["tac"]=="00BC" and s["service"]=="NOCONN",s
+assert s["anchor"]=="3" and s["anchor_ids"]=="1" and s["rssi"]=="-70",s'
+check_cell '|||||||' <<'EOF_CELL'
++QENG: "servingcell","SEARCH"
+EOF_CELL
+cached | python3 -c '
+import sys,json
+s=json.load(sys.stdin)
+assert s["service"]=="SEARCH" and not s["tac"] and not s["cellid"],s'
+
+# Run the separate WEB helper with the same isolated lock and a simulated AT port.
+sed 's|^\. /usr/lib/zx7981pm-sim.sh$|. "$work/web.sh"|' "$(dirname "$src")/zx7981pm-webquery" > "$work/webquery"
+cat > "$work/web.sh" <<'EOF_WEB'
+. "$work/sim.sh"
+sim_at() {
+	echo "$1" >> "$work/web-at"
+	case "$1" in
+		'AT+CGMR') printf 'AT+CGMR\nRevision: RM500UCN_DEMO1\nOK\n' ;;
+		'AT+CCLK?') echo '+CCLK: "26/12/27,13:14:15+32"' ;;
+		'AT+CEREG?') echo '+CEREG: 2,5' ;;
+		'AT+C5GREG?') echo '+C5GREG: 1,1' ;;
+		'AT+QCAINFO') echo '+QCAINFO: "PCC",636666,12,"NR5G BAND 78"' ;;
+		'AT+GTCAINFO?') echo '+GTCAINFO: "PCC",5078,123,500,500' ;;
+		*) exit 1 ;;
+	esac
+}
+EOF_WEB
+touch "$work/switching"
+if sh "$work/webquery" profile nr; then exit 1; fi
+rm "$work/switching"
+if sh "$work/webquery" unknown; then exit 1; fi
+if sh "$work/webquery" gcell; then exit 1; fi
+[ ! -e "$work/web-at" ]
+sh "$work/webquery" profile nr > "$work/result"
+grep -q '^FW RM500UCN_DEMO1$' "$work/result"
+grep -q '^+C5GREG:' "$work/result"
+grep -q '^+QCAINFO:' "$work/result"
+[ "$(wc -l < "$work/web-at")" -eq 5 ]
+vendor=fibocom sh "$work/webquery" profile > "$work/result"
+grep -q '^+GTCAINFO:' "$work/result"
+if grep -q '^+C5GREG:' "$work/result"; then exit 1; fi
+
+mv "$work/previous-cell" "$work/cell"
 # Live requests must bypass even fresh cache and never refill invalid samples.
 export channel='+QUIMSLOT: 2' pin=' +CPIN: "READY" ' card=ERROR fallback='0000000000000000002F'
 sh "$work/simstat" --live | python3 -c '

@@ -92,7 +92,7 @@ fi
 
 # ---------------- 真读 AT ----------------
 CODE=""; ICCID=""; IMEI=""; IMSI=""; OPERATOR=""; RSRP=""; RSRQ=""; SINR=""
-BAND=""; RAT=""; ARFCN=""; PCI=""; BW=""; QSLOT=""
+BAND=""; RAT=""; ARFCN=""; PCI=""; BW=""; PLMN=""; TAC=""; CELLID=""; DUPLEX=""; RSSI=""; SERVICE=""; ANCHOR=""; ANCHOR_IDS=""; QSLOT=""
 
 # 先确定模组通道，再查询卡状态，序列结束后复查。
 SIM_AT_TRIES=1
@@ -108,6 +108,8 @@ CODE=$PIN_CODE
 read_modem_cell_fibocom() {
 	local cells
 	cells=$(sim_at 'AT+GTCCINFO?' "$ATTMO" | awk -F, '
+		function hexid(v) { return v ~ /^[0-9A-Fa-f]+$/ && length(v) <= 10 ? v : "" }
+		function plmn(a,b) { return length(a)==3 && (length(b)==2 || length(b)==3) && (a b) ~ /^[0-9]+$/ ? a b : "" }
 		function number(v) { return v ~ /^[0-9]+$/ ? v + 0 : "" }
 		{
 			$0 = toupper($0)
@@ -149,9 +151,13 @@ read_modem_cell_fibocom() {
 				if (cell[10] == "6") bw = 1.4
 				else if (cell[10] ~ /^(15|25|50|75|100)$/) bw = cell[10] / 5
 			}
-			print rat "|" number(band) "|" bw "|" number(cell[7]) "|" number(cell[8]) "|" rsrp "|" rsrq "|" sinr
+			if (lte && nr) {
+				anchor = number(sig[9])
+				anchor = anchor > 100 ? anchor - 100 : ""
+			}
+			print rat "|" number(band) "|" bw "|" number(cell[7]) "|" number(cell[8]) "|" rsrp "|" rsrq "|" sinr "|" plmn(cell[3],cell[4]) "|" hexid(cell[5]) "|" hexid(cell[6]) "||||" anchor
 		}')
-	IFS='|' read -r RAT BAND BW ARFCN PCI RSRP RSRQ SINR <<EOF
+	IFS='|' read -r RAT BAND BW ARFCN PCI RSRP RSRQ SINR PLMN TAC CELLID DUPLEX RSSI SERVICE ANCHOR ANCHOR_IDS <<EOF
 $cells
 EOF
 	# NR 独立组网取主载波下行带宽。LTE 与 NR 的带宽编码不同。
@@ -175,11 +181,14 @@ EOF
 read_modem_cell_quectel() {
 	local cells
 	cells=$(sim_at 'AT+QENG="servingcell"' "$ATTMO" | awk -F, '
+		function hexid(v) { return v ~ /^[0-9A-Fa-f]+$/ && length(v) <= 10 ? v : "" }
+		function plmn(a,b) { return length(a)==3 && (length(b)==2 || length(b)==3) && (a b) ~ /^[0-9]+$/ ? a b : "" }
 		function number(v) { return v ~ /^[0-9]+$/ ? v + 0 : "" }
 		function db(v) { return v ~ /^-?[0-9]+([.][0-9]+)?$/ ? v + 0 : "" }
 		/^\+QENG:/ {
 			gsub(/[[:space:]"]/, "")
 			sub(/^\+QENG:/, "")
+			if ($1 == "servingcell" && $2 ~ /^(SEARCH|LIMSRV|NOCONN|CONNECT)$/) service = $2
 			sub(/^servingcell,[^,]*,/, "")
 			if ($1 == "LTE") lte = $0
 			if ($1 == "NR5G-SA") sa = $0
@@ -191,22 +200,26 @@ read_modem_cell_quectel() {
 				split(lte, s, ",")
 				split(nsa, c, ",")
 				pci = c[4]; arfcn = c[8]; band = c[9]; code = c[10]
+				mccmnc = plmn(s[3],s[4]); id = s[5]; tac = s[11]; rssi = s[14]; anchor = number(s[8]); anchor_ids = 1
 				rsrp = s[12]; rsrq = s[13]; sinr = s[15]
 			} else if (sa) {
 				split(sa, c, ",")
 				pci = c[6]; arfcn = c[8]; band = c[9]; code = c[10]
+				mccmnc = plmn(c[3],c[4]); id = c[5]; tac = c[7]; duplex = c[2]
 				rsrp = c[11]; rsrq = c[12]; sinr = c[13]
 			} else if (lte) {
 				split(lte, c, ",")
 				pci = c[6]; arfcn = c[7]; band = c[8]; code = c[10]
+				mccmnc = plmn(c[3],c[4]); id = c[5]; tac = c[11]; duplex = c[2]; rssi = c[14]
 				rsrp = c[12]; rsrq = c[13]; sinr = c[15]
-			} else exit
+			} else { print "|||||||||||||" service "|"; exit }
+			if (duplex !~ /^(TDD|FDD)$/) duplex = ""
 			split("1.4 3 5 10 15 20", lte_bw, " ")
 			split("5 10 15 20 25 30 40 50 60 70 80 90 100 200 400", nr_bw, " ")
 			if (code ~ /^[0-9]+$/) bw = (c[1] == "LTE" ? lte_bw[code + 1] : nr_bw[code + 1])
-			print c[1] "|" number(band) "|" bw "|" number(arfcn) "|" number(pci) "|" db(rsrp) "|" db(rsrq) "|" db(sinr)
+			print c[1] "|" number(band) "|" bw "|" number(arfcn) "|" number(pci) "|" db(rsrp) "|" db(rsrq) "|" db(sinr) "|" mccmnc "|" hexid(tac) "|" hexid(id) "|" duplex "|" db(rssi) "|" service "|" anchor "|" anchor_ids
 		}')
-	IFS='|' read -r RAT BAND BW ARFCN PCI RSRP RSRQ SINR <<EOF
+	IFS='|' read -r RAT BAND BW ARFCN PCI RSRP RSRQ SINR PLMN TAC CELLID DUPLEX RSSI SERVICE ANCHOR ANCHOR_IDS <<EOF
 $cells
 EOF
 }
@@ -267,7 +280,7 @@ if [ -n "$ACTIVE" ] && { [ "$(sim_modem_get_simslot)" != "$QSLOT" ] ||
    [ "$(sim_pin_code)" != "$PIN_CODE" ] || { [ -n "$ICCID" ] && [ "$(read_id)" != "$ICCID" ]; }; }; then
 	CODE=102; PIN_CODE=102; ACTIVE=""; QSLOT=""
 	ICCID=""; IMEI=""; IMSI=""; OPERATOR=""; RSRP=""; RSRQ=""; SINR=""
-	BAND=""; RAT=""; ARFCN=""; PCI=""; BW=""
+	BAND=""; RAT=""; ARFCN=""; PCI=""; BW=""; PLMN=""; TAC=""; CELLID=""; DUPLEX=""; RSSI=""; SERVICE=""; ANCHOR=""; ANCHOR_IDS=""
 fi
 SLOT=""
 [ -z "$ACTIVE" ] || SLOT=$(sim_slot_name "$ACTIVE")
@@ -298,8 +311,8 @@ case "$CODE" in
 	104) TEXT="SIM 就绪，卡号待核验" ;;
 	*)   TEXT="未知状态码 $CODE" ;;
 esac
-json=$(printf '{"busy":0,"code":"%s","text":"%s","slot":"%s","slotval":"%s","iccid":"%s","imei":"%s","imsi":"%s","operator":"%s","rsrp":"%s","rsrq":"%s","sinr":"%s","band":"%s","rat":"%s","arfcn":"%s","pci":"%s","bw":"%s","run":%s,"qslot":"%s","pin_code":"%s","ts":%s}' \
-	"$CODE" "$TEXT" "$SLOT" "$ACTIVE" "$ICCID" "$IMEI" "$IMSI" "$OPERATOR" "$RSRP" "$RSRQ" "$SINR" "$BAND" "$RAT" "$ARFCN" "$PCI" "$BW" "$run" "$QSLOT" "$PIN_CODE" "$now")
+json=$(printf '{"busy":0,"code":"%s","text":"%s","slot":"%s","slotval":"%s","iccid":"%s","imei":"%s","imsi":"%s","operator":"%s","rsrp":"%s","rsrq":"%s","sinr":"%s","band":"%s","rat":"%s","arfcn":"%s","pci":"%s","bw":"%s","plmn":"%s","tac":"%s","cellid":"%s","duplex":"%s","rssi":"%s","service":"%s","anchor":"%s","anchor_ids":"%s","run":%s,"qslot":"%s","pin_code":"%s","ts":%s}' \
+	"$CODE" "$TEXT" "$SLOT" "$ACTIVE" "$ICCID" "$IMEI" "$IMSI" "$OPERATOR" "$RSRP" "$RSRQ" "$SINR" "$BAND" "$RAT" "$ARFCN" "$PCI" "$BW" "$PLMN" "$TAC" "$CELLID" "$DUPLEX" "$RSSI" "$SERVICE" "$ANCHOR" "$ANCHOR_IDS" "$run" "$QSLOT" "$PIN_CODE" "$now")
 umask 077
 printf '%s|%s|%s\n' "$now" "$SEL" "$json" > "$SIM_CACHE.tmp" 2>/dev/null && mv "$SIM_CACHE.tmp" "$SIM_CACHE" 2>/dev/null
 # 兼容旧版工具的独立小区信息

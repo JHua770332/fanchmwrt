@@ -43,6 +43,7 @@ jobs:
       - name: Test cellular status, IPv6, client identity and controls
         run: |
           test -x target/linux/mediatek/filogic/base-files/usr/bin/zx7981pm-simstat
+          test -x target/linux/mediatek/filogic/base-files/usr/bin/zx7981pm-webquery
           sh .github/tests/zx7981pm-simstat.sh
           lua5.1 .github/tests/zx7981pm-cell-api.lua
           node .github/tests/zx7981pm-cell-bar.js
@@ -312,7 +313,7 @@ jobs:
             unsquashfs -cat "$RUNNER_TEMP/root.squashfs" "usr/lib/lua/luci/$file" | cmp - "target/linux/mediatek/filogic/base-files/usr/lib/lua/luci/$file"
           done
           unsquashfs -cat "$RUNNER_TEMP/root.squashfs" www/luci-static/router3d/max.png | cmp - package/fcm/luci-theme-fanchmwrt/htdocs/luci-static/router3d/max.png
-          for file in usr/bin/zx7981pm-pdp-probe usr/bin/zx7981pm-simauto usr/bin/zx7981pm-simswitch usr/lib/zx7981pm-sim.sh; do
+          for file in usr/bin/zx7981pm-webquery usr/bin/zx7981pm-simstat usr/bin/zx7981pm-pdp-probe usr/bin/zx7981pm-simauto usr/bin/zx7981pm-simswitch usr/lib/zx7981pm-sim.sh; do
             unsquashfs -cat "$RUNNER_TEMP/root.squashfs" "$file" | cmp - "target/linux/mediatek/filogic/base-files/$file"
           done
           for file in smart_pdp.sh modem_dial.sh modem_scan.sh; do
@@ -416,7 +417,7 @@ jobs:
             - **配置修复**: 修正 `use_ubus` 被写成带引号脏值 (`''\''1'\''`) 的问题, 并自动迁移旧配置
 
             ### 本次更新
-            - **蜂窝设置 → WEB界面** 新增蜂窝总览、信号圆环、服务小区、模组温度、IPv4 / IPv6 接口地址和当前蜂窝网卡的实时速率。支持从页面进入卡槽、拨号、联网检测、模组设置、短信和 AT 调试。原厂 Web 保留独立入口。
+            - **蜂窝设置 → WEB界面** 新增九个分区。蜂窝总览展示注册状态、PLMN、TAC、Cell ID、载波、模组固件、温度和速率峰值。网络状态支持按接口查看双栈参数和调整采样。可在页内管理网络、拨号、卡槽和短信，支持 AT 快捷查询。模组升级仅提供版本查询和原厂入口，功能以模组支持为准。
             - **智能双栈** 保留已有拨号配置。在「蜂窝拨号设置 → 编辑 → 高级设置 → PDP 类型」选择「智能双栈（推荐）」，保存并应用后到拨号概览重新拨号，网络会短暂中断。新建配置默认智能双栈，FM150 仍优先使用 IPv4。支持回退的拨号模式下，若两个协议都未获得可用地址和默认路由，至少等待 60 秒并连续确认 3 次后，本次拨号仅回退一次到 IPv4。
             - **蜂窝联网检测** 在「网络设置 → IPv6 设置」按模组分别查看 IPv4、IPv6 的地址、路由、延迟与故障提示。点击「开始检测」才会 Ping 公共 DNS 并通过 HTTPS 向 ipify 查询公网出口。检测结果不会触发重拨或切卡。
             - **IPv6** 工作模式和接口管理显示无默认路由的原因。IPv6 设置区分蜂窝 PDP、系统默认出口、上游与 LAN 分配。修复启用 5G CPE 后新建有线 WAN6 的备用优先级。保留现有拨号类型。

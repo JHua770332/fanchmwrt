@@ -1,0 +1,54 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Fixed read-only commands for the cellular Web view. Never execute browser-supplied AT text.
+. /usr/lib/zx7981pm-sim.sh
+SIM_AT_TRIES=1
+sim_lock_alive && exit 1
+sim_io_acquire 1 || exit 1
+sim_lock_alive && exit 1
+SIM_AT_PORT=$(sim_at_port) || exit 1
+SIM_VENDOR=$(sim_modem_vendor)
+query() {
+	sim_lock_alive && exit 1
+	sim_at "$1" 2
+}
+carrier_info() {
+	case "$SIM_VENDOR" in
+		quectel) query 'AT+QCAINFO' ;;
+		fibocom) query 'AT+GTCAINFO?' ;;
+	esac
+}
+case "$1" in
+	profile)
+		# Only pass expected records to the status parser. No raw AT transcript in the overview.
+		query 'AT+CGMR' | awk '{
+			sub(/^(\+CGMR|Revision): */, "")
+			if ($0 ~ /^[A-Za-z0-9][A-Za-z0-9._+-]+$/ && $0 ~ /[0-9]/) { print "FW " $0; exit }
+		}'
+		query 'AT+CCLK?' | grep '^+CCLK:'
+		query 'AT+CEREG?' | grep '^+CEREG:'
+		[ "$2" != nr ] || query 'AT+C5GREG?' | grep '^+C5GREG:'
+		carrier_info | grep -E '^\+(QCAINFO|GTCAINFO):'
+		;;
+	signal) query 'AT+CSQ' ;;
+	version) query 'AT+CGMR' ;;
+	sim) query 'AT+CPIN?' ;;
+	clock) query 'AT+CCLK?' ;;
+	reg) query 'AT+CEREG?' ;;
+	reg5) query 'AT+C5GREG?' ;;
+	operator) query 'AT+COPS?' ;;
+	storage) query 'AT+CPMS?' ;;
+	center) query 'AT+CSCA?' ;;
+	qca) [ "$SIM_VENDOR" = quectel ] && carrier_info ;;
+	gca) [ "$SIM_VENDOR" = fibocom ] && carrier_info ;;
+	qcell) [ "$SIM_VENDOR" = quectel ] && query 'AT+QENG="servingcell"' ;;
+	gcell) [ "$SIM_VENDOR" = fibocom ] && query 'AT+GTCCINFO?' ;;
+	inbox)
+		port=$(uci -q get 'qmodem.@modem-device[0].sms_at_port')
+		[ -n "$port" ] || port=$SIM_AT_PORT
+		[ -e "$port" ] || exit 1
+		flag=""
+		if ubus list at-daemon 2>/dev/null | grep -qx at-daemon; then flag="-u"; fi
+		tom_modem $flag -d "$port" -o r ;;
+	*) exit 1 ;;
+esac

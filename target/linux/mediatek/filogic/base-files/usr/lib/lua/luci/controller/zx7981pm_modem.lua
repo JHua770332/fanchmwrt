@@ -540,7 +540,10 @@ function api_webui()
 	local s = json.parse(util.exec(SIMSTAT .. " --cached 2>/dev/null") or "")
 	local sample_age = type(s) == "table" and tonumber(s.ts) and (os.time() - tonumber(s.ts)) or nil
 	if sample_age and sample_age >= 0 then
-		if tonumber(s.busy) == 0 then result.modem_online = sample_age <= 45 end
+		-- A fresh timestamp alone only proves that simstat ran. Failed AT reads
+		-- also update the cache, so require a recognized active-slot reply.
+		local active_slot = ({["0"] = true, ["1"] = true})[tostring(s.slotval)]
+		if tonumber(s.busy) == 0 then result.modem_online = sample_age <= 45 and active_slot == true end
 		result.sample_age = sample_age
 	end
 	if type(s) ~= "table" or tonumber(s.busy) ~= 0 then

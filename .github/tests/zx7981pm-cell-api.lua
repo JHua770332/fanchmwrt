@@ -183,9 +183,10 @@ do
 		end
 		return response
 	end
-	status = {busy=0,code="12",slotval="1",operator="46001",pci=0,sinr="0",imei="private",imsi="private",iccid="private"}
+	status = {busy=0,code="12",slotval="1",ts=os.time(),operator="46001",pci=0,sinr="0",imei="private",imsi="private",iccid="private"}
 	status.imei, status.iccid = "000000000001234", "0000000000000000C234"
 	local result = read()
+	assert(result.modem_online == true and result.sample_age == 0)
 	assert(result.device_hint == "•••• 1234" and result.card_hint == "•••• C234")
 	assert(result.net.ipv4_gateway == "10.1.2.1" and result.net.ipv4_dns[1] == "10.1.2.1")
 	assert(result.net.ipv4_prefix == 24 and result.net.ipv4_iface == "cell")
@@ -200,6 +201,13 @@ do
 	assert(read().net.up == nil)
 	status.code, status.pin_code = "104", "12"
 	assert(read().radio and response.state:find("待核验") and not response.card_hint)
+	status.code, status.slotval = "102", ""
+	assert(read().modem_online == false and response.state == "正在确认卡槽")
+	status.slotval = "1"
+	assert(read().modem_online == true and response.state:find("正在确认卡槽"))
+	status.code, status.ts = "12", os.time() - 46
+	assert(read().modem_online == false and response.sample_age == 46)
+	status.ts = os.time()
 	for _, code in ipairs({"0","101","102","103"}) do
 		status.code = code
 		assert(not read().radio and not response.net)

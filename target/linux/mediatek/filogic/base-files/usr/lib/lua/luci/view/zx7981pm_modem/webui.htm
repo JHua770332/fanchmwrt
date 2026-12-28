@@ -283,6 +283,8 @@
       <div class="cw-head cw-row">设备信息<a href="<%=url('admin/modem/qmodem/modem_info')%>">模组详情 ›</a></div>
       <div class="cw-info">
         <span>AT 端口</span><b id="cw-port">--</b>
+        <span>模组状态</span><b id="cw-modemstate">检测中</b>
+        <span>模组在线时长</span><b id="cw-modemuptime">--</b>
         <span>模组固件</span><b id="cw-fw">--</b>
         <span>模组时钟</span><b id="cw-clock">--</b>
         <span>IMEI / ICCID</span><b id="cw-hints">--</b>
@@ -554,6 +556,14 @@
   function render(resp) {
     var data = resp && resp.ok === true ? resp : {state:'读取失败，请刷新或重新登录'};
     var r = data.radio || {}, n = data.net || {};
+    if (data.modem_online === true && !modemOnlineSince) modemOnlineSince = Date.now();
+    if (data.modem_online === false) modemOnlineSince = 0;
+    show('modemstate', data.modem_online === true ? '在线' : data.modem_online === false ? '离线或 AT 无响应' : '检测中');
+    if (modemOnlineSince) {
+      var elapsed = Math.floor((Date.now() - modemOnlineSince) / 1000);
+      show('modemuptime', Math.floor(elapsed / 86400) + ' 天 ' +
+        [Math.floor(elapsed / 3600) % 24,Math.floor(elapsed / 60) % 60,elapsed % 60].map(function (v) { return ('0' + v).slice(-2); }).join(':') + ' · 本页观测');
+    } else show('modemuptime', '--');
     var model = (data.model || '').toUpperCase() || (data.port ? '型号待确认' : '模组管理');
     var stamp = Number(data.sample) > 0 ? new Date(data.sample * 1000).toTimeString().slice(0, 8) : '';
     show('model', model + (stamp ? ' · 信号采样 ' + stamp : ''));
@@ -624,7 +634,7 @@
     else fallback();
   };
   var root = document.getElementById('cell-web'), tabs = Array.from(el('tabs').querySelectorAll('a'));
-  var route, live, interval = 3000, temperatures = [], current = {}, profile = {}, profileKey = '', nextProfile = 0;
+  var route, live, interval = 3000, temperatures = [], current = {}, profile = {}, profileKey = '', nextProfile = 0, modemOnlineSince = 0;
   var pending, inbox = [], chosenTool, frameWatch;
   function heat(value) {
     if (value) temperatures = [Math.min(temperatures[0] || value, value), Math.max(temperatures[1] || value, value)];
@@ -788,9 +798,16 @@
         return;
       }
       var style = doc.createElement('style');
-      style.textContent = '.top-navbar,#theme-sidebar,#tabmenu,body>header,body>footer,.breadcrumb{display:none!important}' +
-        'html,body,body.theme_layout .main-layout,body.theme_layout .main-layout>.content_panel,#maincontent{margin:0!important;padding:0!important;width:100%!important;max-width:none!important;min-width:0!important;height:auto!important}' +
-        '#maincontent{padding:8px!important} .cbi-tabmenu{flex-wrap:wrap}';
+      style.textContent = '.top-navbar,#theme-sidebar,.sidebar-nav,#topmenu,#tabmenu,.breadcrumb,.breadcrumb-container,' +
+        '.mobile-nav-toggle,.navbar,.mainmenu,body>header,body>footer{display:none!important}' +
+        'html,body,body.theme_layout .main-layout,body.theme_layout .main-layout>.content_panel,' +
+        'body .content_panel,#maincontent{display:block!important;float:none!important;position:static!important;' +
+        'box-sizing:border-box!important;margin:0!important;padding:0!important;width:100%!important;' +
+        'max-width:none!important;min-width:0!important;height:auto!important;min-height:0!important;' +
+        'overflow:visible!important;transform:none!important}' +
+        '#maincontent{padding:8px!important} #maincontent>.container{width:100%!important;max-width:none!important;padding:0!important}' +
+        '.cbi-tabmenu{display:flex!important;flex-wrap:wrap!important;gap:4px!important}' +
+        '.cbi-map,.cbi-section,.cbi-page-actions{max-width:100%!important;min-width:0!important}';
       doc.head.appendChild(style);
       el('framestate').textContent = '';
       if (!item[3]) return;

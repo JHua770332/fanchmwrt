@@ -49,6 +49,7 @@ function reply(data) {
 const radio = {operator:'46001', rat:'NR5G-SA', band:78, bw:100, pci:0, rsrp:'-84', rsrq:'-10', sinr:0};
 const net = {device:'usb0', up:true, time:100, rx:0, tx:0, index:1};
 const state = {ok:true, slot:2, port:'/dev/ttyUSB2', model:'rm500u-cn', state:'SIM 正常', radio, net};
+state.modem_online = true;
 const text = id => elements[id].textContent;
 elements.refresh.onclick();
 assert.equal(requests.length, 1);
@@ -63,6 +64,8 @@ assert.equal(text('fw'),'TEST-123');
 assert.equal(text('clock'),'2026-12-27 12:01:02 UTC+8');
 assert.equal(text('temp'),'45 °C');
 assert.equal(text('model'),'RM500U-CN');
+assert.equal(text('modemstate'),'在线');
+assert.match(text('modemuptime'),/本页观测/);
 assert.equal(text('operator'),'中国联通');
 assert.equal(text('slot'),'卡槽 2');
 assert.equal(text('band'),'n78');

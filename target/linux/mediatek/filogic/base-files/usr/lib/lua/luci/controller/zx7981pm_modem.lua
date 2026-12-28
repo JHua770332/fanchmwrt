@@ -532,12 +532,17 @@ function api_webui()
 	local m = web_modem(uci)
 	if switching() then return reply({ok = true, state = "切卡中"}) end
 	if not m then
-		return reply({ok = true, state = "未检测到模组 AT 端口"})
+		return reply({ok = true, modem_online = false, state = "未检测到模组 AT 端口"})
 	end
 	local result = {ok = true, model = m.name, port = m.at_port, pdp = m.pdp_type,
 		manufacturer = m.manufacturer, dial = m.enable_dial,
 		router_time = os.date("%Y-%m-%d %H:%M:%S")}
 	local s = json.parse(util.exec(SIMSTAT .. " --cached 2>/dev/null") or "")
+	local sample_age = type(s) == "table" and tonumber(s.ts) and (os.time() - tonumber(s.ts)) or nil
+	if sample_age and sample_age >= 0 then
+		if tonumber(s.busy) == 0 then result.modem_online = sample_age <= 45 end
+		result.sample_age = sample_age
+	end
 	if type(s) ~= "table" or tonumber(s.busy) ~= 0 then
 		result.state = type(s) == "table" and tonumber(s.busy) == 1 and "切卡中" or "等待读取模组"
 		return reply(result)
